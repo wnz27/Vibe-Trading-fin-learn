@@ -270,7 +270,7 @@ def _is_allowed_scheme_host(
     return scheme == "http" and (host == "localhost" or (addr is not None and addr.is_loopback))
 
 
-def _validate_tap_url(url: str | None) -> str | None:
+def _validate_tap_url(url: object) -> str | None:
     """Validate a TAP proxy base or endpoint URL.
 
     Allows only ``https://`` with a valid host, or ``http://`` strictly for
@@ -279,7 +279,7 @@ def _validate_tap_url(url: str | None) -> str | None:
     leading-zero ports, percent-encoded or bracket-mismatched authorities,
     query/params/fragments, and whitespace or control characters.
     """
-    if not url or _has_forbidden_url_chars(url):
+    if not isinstance(url, str) or not url or _has_forbidden_url_chars(url):
         return None
     try:
         parsed = urllib.parse.urlparse(url)

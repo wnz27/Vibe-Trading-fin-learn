@@ -563,7 +563,7 @@ def test_invalid_tap_proxy_urls_rejected_in_http_defense_in_depth(monkeypatch, b
     assert calls == []
 
 
-@pytest.mark.parametrize("bad_url", [None, "https://proxy.tap.human.tech\x00"])
+@pytest.mark.parametrize("bad_url", [None, 123, "https://proxy.tap.human.tech\x00"])
 def test_http_rejects_non_env_representable_invalid_urls(monkeypatch, bad_url) -> None:
     def boom(req):  # pragma: no cover - must never be reached
         raise AssertionError(f"_http must reject invalid URL before urllib: {bad_url!r}")
@@ -574,4 +574,3 @@ def test_http_rejects_non_env_representable_invalid_urls(monkeypatch, bad_url) -
     assert "invalid TAP proxy URL" in json.loads(text)["error"]
     assert "tap-secret" not in text
     assert calls == []
-
