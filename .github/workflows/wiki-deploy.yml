@@ -13,17 +13,21 @@ concurrency:
   group: wiki-deploy
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
-    name: Deploy to Cloudflare Pages
-    environment: wiki-production
+  build:
+    name: Build Wiki
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      deployments: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The Alpha Library pages are generated, not committed: export the
       # registry's manifest and render one page per alpha before uploading.
@@ -31,11 +35,20 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
 
       - name: Build the Alpha Library
+        env:
+          PYTHONPATH: agent
         run: |
-          python -m pip install --quiet -e .
-          vibe-trading alpha export-manifest --out wiki/alpha-library/manifest.json --force
+          python -m pip install --quiet --require-hashes -r requirements-lock.txt
+          python -m cli alpha export-manifest --out wiki/alpha-library/manifest.json --force
           python wiki/scripts/build_alpha_library.py --clean
           test -f wiki/alpha-library/content/index.json
 
@@ -52,16 +65,57 @@ jobs:
           test -f docs/zh/tools/alpha-zoo.html
           test "$(grep -c '<loc>' sitemap.xml)" -ge 42
 
-      - name: Deploy wiki
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+      - name: Upload built wiki site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          # Deploy from inside wiki/ (config mode) so wrangler reads
-          # wiki/wrangler.toml and compiles wiki/functions/ as Pages Functions.
-          # Deploying the dir positionally (`pages deploy wiki`) uploads the
-          # functions as static files and never compiles them.
-          workingDirectory: wiki
-          wranglerVersion: "4.98.0"
-          command: pages deploy --project-name=vibetrading-wiki --branch=main
-          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+          name: wiki-site
+          path: wiki
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy to Cloudflare Pages
+    needs: build
+    environment: wiki-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Wrangler lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/wiki/package.json
+            tools/wiki/package-lock.json
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install lockfile-verified Wrangler
+        run: npm ci --prefix tools/wiki --ignore-scripts --no-audit --no-fund
+
+      - name: Download built wiki site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wiki-site
+          path: wiki
+
+      - name: Deploy wiki
+        # Deploy from inside wiki/ (config mode) so wrangler reads
+        # wiki/wrangler.toml and compiles wiki/functions/ as Pages Functions.
+        # Deploying the dir positionally (`pages deploy wiki`) uploads the
+        # functions as static files and never compiles them.
+        working-directory: wiki
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -f wrangler.toml
+          test -f alpha-library/content/index.json
+          test -f docs/latest/tools/alpha-zoo.html
+          ../tools/wiki/node_modules/.bin/wrangler pages deploy --project-name=vibetrading-wiki --branch=main
