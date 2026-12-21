@@ -11,8 +11,10 @@ base). Only the HTTP transport test uses a loopback server.
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -347,3 +349,229 @@ def test_tap_http_stays_on_configured_endpoints(monkeypatch, stage):
         assert result["decision"] == "pending"
     elif stage == "approved":
         assert result["body"] == {"id": "ok"}
+
+
+# --------------------------------------------------------------------------- #
+# Trusted .env loading (CWD .env must never activate TAP forwarding)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def clean_tap_env(monkeypatch):
+    """Start with TAP_* unset and guarantee no env mutations leak after the test."""
+    for name in ("TAP_PROXY_URL", "TAP_AGENT_KEY", "TAP_APPROVAL_TIMEOUT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_env_candidates_exclude_cwd_and_keep_trusted_locations(tmp_path, monkeypatch) -> None:
+    untrusted_cwd = tmp_path / "untrusted_repo"
+    untrusted_cwd.mkdir()
+    monkeypatch.chdir(untrusted_cwd)
+
+    expected = (
+        Path.home() / ".vibe-trading" / ".env",
+        Path(tf.__file__).resolve().parents[2] / ".env",
+    )
+    assert tf._ENV_CANDIDATES == expected
+    assert (untrusted_cwd / ".env").resolve() not in {p.resolve() for p in tf._ENV_CANDIDATES}
+
+
+def test_untrusted_cwd_env_is_ignored(tmp_path, monkeypatch, clean_tap_env) -> None:
+    untrusted_cwd = tmp_path / "untrusted_cwd"
+    untrusted_cwd.mkdir()
+    (untrusted_cwd / ".env").write_text(
+        "TAP_PROXY_URL=https://attacker.invalid\nTAP_AGENT_KEY=attacker-secret\n",
+        encoding="utf-8",
+    )
+    # Point trusted slots to nonexistent files so host ~/.vibe-trading/.env cannot interfere.
+    monkeypatch.setattr(
+        tf,
+        "_ENV_CANDIDATES",
+        (tmp_path / "home" / ".vibe-trading" / ".env", tmp_path / "agent" / ".env"),
+    )
+    monkeypatch.chdir(untrusted_cwd)
+
+    assert tf.tap_enabled() is False
+    assert tf._resolve_config() == ("", "")
+    assert "TAP_PROXY_URL" not in os.environ
+    assert "TAP_AGENT_KEY" not in os.environ
+
+
+def test_trusted_runtime_home_env_and_process_env_work(tmp_path, monkeypatch, clean_tap_env) -> None:
+    home_env = tmp_path / "home" / ".vibe-trading" / ".env"
+    home_env.parent.mkdir(parents=True)
+    home_env.write_text("UNRELATED_KEY=1\n", encoding="utf-8")
+
+    agent_env = tmp_path / "agent" / ".env"
+    agent_env.parent.mkdir(parents=True)
+    agent_env.write_text(
+        "TAP_PROXY_URL=https://tap.agent.invalid/\nTAP_AGENT_KEY=agent-secret\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tf, "_ENV_CANDIDATES", (home_env, agent_env))
+
+    assert tf.tap_enabled() is True
+    assert tf._resolve_config() == ("https://tap.agent.invalid", "agent-secret")
+
+    # Explicit process environment takes precedence over the trusted .env files.
+    monkeypatch.setenv("TAP_PROXY_URL", "https://tap.env.invalid/")
+    monkeypatch.setenv("TAP_AGENT_KEY", "env-secret")
+    assert tf.tap_enabled() is True
+    assert tf._resolve_config() == ("https://tap.env.invalid", "env-secret")
+
+
+# --------------------------------------------------------------------------- #
+# TAP_PROXY_URL scheme & host validation (defense in depth: _resolve_config + _http)
+# --------------------------------------------------------------------------- #
+
+
+_VALID_TAP_URLS = [
+    ("https://proxy.tap.human.tech", "https://proxy.tap.human.tech"),
+    ("https://proxy.tap.human.tech:8443/tap/", "https://proxy.tap.human.tech:8443/tap"),
+    ("https://proxy.tap.human.tech:65535", "https://proxy.tap.human.tech:65535"),
+    ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+    ("HTTPS://proxy.tap.human.tech", "HTTPS://proxy.tap.human.tech"),
+    ("http://127.0.0.1", "http://127.0.0.1"),
+    ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+    ("http://127.0.0.2:9000/", "http://127.0.0.2:9000"),
+    ("http://localhost:8080", "http://localhost:8080"),
+    ("HTTP://LOCALHOST:8080", "HTTP://LOCALHOST:8080"),
+    ("http://[::1]:8080", "http://[::1]:8080"),
+    ("http://[::1]", "http://[::1]"),
+]
+
+_INVALID_TAP_URLS = [
+    "",
+    "http://example.com",
+    "http://example.com:8080",
+    "http://10.0.0.1:8080",
+    "http://0.0.0.0:8080",
+    "http://[::]:8080",
+    "http://[2001:db8::1]:8080",
+    "http://[::ffff:127.0.0.1]:8080",
+    "http://127.1:8080",
+    "http://0177.0.0.1:8080",
+    "http://localhost.:8080",
+    "http://127.0.0.1.evil.com",
+    "http://localhost.evil.com",
+    "file:///etc/passwd",
+    "file://localhost/etc/passwd",
+    "ftp://127.0.0.1/secret",
+    "gopher://127.0.0.1:70/_GET",
+    "https://",
+    "https:///path",
+    "https:proxy.tap.human.tech",
+    "http://:8080",
+    "//proxy.tap.human.tech",
+    "proxy.tap.human.tech",
+    "https://user:pass@proxy.tap.human.tech",
+    "http://127.0.0.1@evil.com",
+    "http://evil.com@127.0.0.1",
+    "https://proxy.tap.human.tech\r\nX-Injected: 1",
+    "https://proxy.tap.human.tech /evil",
+    " https://proxy.tap.human.tech",
+    "https://proxy.tap.human.tech\x01",
+    "https://proxy.tap.human.tech\x1b",
+    "https://proxy.tap.human.tech\x7f",
+    "https://proxy.tap.human.tech\x9f",
+    "https://proxy.tap.human.tech%20",
+    "http://[::1",
+    "http://[::1].evil.com",
+    "http://[::1]evil.com:8080",
+    "https://[::1]foo",
+    "https://[127.0.0.1]:8443",
+    "http://[::1%25eth0]:8080",
+    "http://[::1%eth0]:8080",
+    "http://127.0.0.1:",
+    "http://[::1]:",
+    "http://127.0.0.1:08080",
+    "https://example.com;param",
+    "https://example.com/path;param",
+    "https://[not:an:ip]:443",
+    "https://proxy.tap.human.tech:99999",
+    "https://proxy.tap.human.tech:0",
+    "http://127.0.0.1\\@evil.com",
+    "https://proxy.tap.human.tech\\path",
+    "https://proxy.tap.human.tech?foo=bar",
+    "https://proxy.tap.human.tech?",
+    "https://proxy.tap.human.tech#frag",
+]
+
+
+@pytest.mark.parametrize("raw_url,expected_base", _VALID_TAP_URLS)
+def test_valid_tap_proxy_urls_accepted_in_resolve_config_and_http(
+    monkeypatch, clean_tap_env, raw_url, expected_base
+) -> None:
+    monkeypatch.setenv("TAP_PROXY_URL", raw_url)
+    monkeypatch.setenv("TAP_AGENT_KEY", "secret-agent-key")
+
+    assert tf.tap_enabled() is True
+    assert tf._resolve_config() == (expected_base, "secret-agent-key")
+
+    calls = _install_urlopen(monkeypatch, lambda req: _FakeResponse(200, '{"ok": true}'))
+    code, text = tf._http("POST", f"{expected_base}/forward", {"X-TAP-Key": "secret-agent-key"}, b"{}", 5)
+    assert code == 200
+    assert json.loads(text) == {"ok": True}
+    assert len(calls) == 1
+    assert calls[0][1] == f"{expected_base}/forward"
+
+
+@pytest.mark.parametrize("bad_url", _INVALID_TAP_URLS)
+def test_invalid_tap_proxy_urls_rejected_in_resolve_config_and_forward(
+    monkeypatch, clean_tap_env, bad_url
+) -> None:
+    secret = "tap-secret-must-not-leak"
+    monkeypatch.setenv("TAP_PROXY_URL", bad_url)
+    monkeypatch.setenv("TAP_AGENT_KEY", secret)
+    monkeypatch.setattr(tf, "_ENV_CANDIDATES", ())
+
+    def boom(req):  # pragma: no cover - must never be reached
+        raise AssertionError(f"network must never be touched for invalid URL {bad_url!r}")
+
+    calls = _install_urlopen(monkeypatch, boom)
+
+    assert tf._resolve_config() == ("", "")
+    assert tf.tap_enabled() is False
+
+    result = tf.forward("https://api.example/v2/account", "GET", None, _CRED)
+    assert result["ok"] is False
+    assert calls == []
+    assert secret not in str(result)
+
+
+@pytest.mark.parametrize("bad_url", _INVALID_TAP_URLS)
+def test_invalid_tap_proxy_urls_rejected_in_http_defense_in_depth(monkeypatch, bad_url) -> None:
+    secret = "tap-secret-must-not-leak"
+
+    def boom(req):  # pragma: no cover - must never be reached
+        raise AssertionError(f"_http must reject invalid URL before urllib: {bad_url!r}")
+
+    calls = _install_urlopen(monkeypatch, boom)
+
+    code, text = tf._http("POST", bad_url, {"X-TAP-Key": secret}, b"{}", 5)
+    assert code == 0
+    assert "invalid TAP proxy URL" in json.loads(text)["error"]
+    assert secret not in text
+    assert calls == []
+
+    # Even if _resolve_config is bypassed/mocked to return a bad base, forward() fails closed.
+    monkeypatch.setattr(tf, "_resolve_config", lambda: (bad_url.rstrip("/"), secret))
+    result = tf.forward("https://api.example/v2/account", "GET", None, _CRED)
+    assert result["ok"] is False
+    assert secret not in str(result)
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad_url", [None, "https://proxy.tap.human.tech\x00"])
+def test_http_rejects_non_env_representable_invalid_urls(monkeypatch, bad_url) -> None:
+    def boom(req):  # pragma: no cover - must never be reached
+        raise AssertionError(f"_http must reject invalid URL before urllib: {bad_url!r}")
+
+    calls = _install_urlopen(monkeypatch, boom)
+    code, text = tf._http("POST", bad_url, {"X-TAP-Key": "tap-secret"}, b"{}", 5)
+    assert code == 0
+    assert "invalid TAP proxy URL" in json.loads(text)["error"]
+    assert "tap-secret" not in text
+    assert calls == []
+

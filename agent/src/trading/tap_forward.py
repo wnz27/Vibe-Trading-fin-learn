@@ -23,12 +23,14 @@ Stdlib only — no new dependencies.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Mapping
@@ -38,13 +40,12 @@ _FORWARD_POST_TIMEOUT = 60  # the POST returns 202 fast; approval is polled asyn
 _POLL_INTERVAL = 2
 
 
-# Project .env locations, mirroring Vibe-Trading's own loader
-# (src/providers/llm.py ``_ENV_CANDIDATES``): first existing file wins.
+# Trusted .env locations only — never ``Path.cwd() / ".env"``, so an untrusted
+# working directory cannot hijack broker egress by injecting ``TAP_*`` vars.
 # tap_forward.py lives at agent/src/trading/ -> parents[2] is the agent dir.
 _ENV_CANDIDATES = (
     Path.home() / ".vibe-trading" / ".env",
     Path(__file__).resolve().parents[2] / ".env",  # agent/.env
-    Path.cwd() / ".env",
 )
 
 
@@ -79,12 +80,13 @@ def _load_env_into_environ() -> None:
 
 
 def _resolve_config() -> tuple[str, str]:
-    """Return ``(base_url, agent_key)`` from the environment / project ``.env``.
+    """Return ``(base_url, agent_key)`` from the environment / trusted ``.env``.
 
     Reads ``TAP_PROXY_URL`` + ``TAP_AGENT_KEY`` from ``os.environ``. If they are
     not already present (e.g. when invoked outside the app's normal startup),
-    the project ``.env`` is loaded once. The agent key is a secret — read here,
-    never logged.
+    the trusted ``.env`` files are loaded once. Rejects invalid proxy URLs
+    (only ``https://`` or loopback ``http://`` are permitted). The agent key is
+    a secret — read here, never logged.
     """
     # Deliberately independent of EnvConfig: this module must keep working
     # when invoked outside the app's normal startup/config bootstrap (see
@@ -95,7 +97,10 @@ def _resolve_config() -> tuple[str, str]:
         _load_env_into_environ()
         base = os.environ.get("TAP_PROXY_URL")  # noqa: env-gate — bootstrap-order independent, see docstring
         key = os.environ.get("TAP_AGENT_KEY")  # noqa: env-gate — bootstrap-order independent, see docstring
-    return (base or "").rstrip("/"), (key or "")
+    validated = _validate_tap_url(base)
+    if not (validated and key):
+        return "", ""
+    return validated.rstrip("/"), key
 
 
 def tap_enabled() -> bool:
@@ -206,7 +211,92 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_FORBIDDEN_URL_CHARS = frozenset("\\?#;")
+
+
+def _has_forbidden_url_chars(url: str) -> bool:
+    """Return True if ``url`` contains delimiters, whitespace, or control chars."""
+    return any(
+        ch in _FORBIDDEN_URL_CHARS
+        or ch.isspace()
+        or ord(ch) < 0x20
+        or 0x7F <= ord(ch) <= 0x9F
+        for ch in url
+    )
+
+
+def _parse_host_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse ``host`` as a literal IP address, or return None for DNS hostnames."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def _expected_netloc(
+    host: str,
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+    port: int | None,
+) -> str:
+    """Build the canonical lowercase netloc for a host and optional port."""
+    base = f"[{host}]" if isinstance(addr, ipaddress.IPv6Address) else host
+    return f"{base}:{port}" if port is not None else base
+
+
+def _validate_authority(
+    parsed: urllib.parse.ParseResult,
+) -> tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address | None] | None:
+    """Validate ``parsed`` authority once and return ``(host, ip_addr)``."""
+    try:
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if not host or "%" in parsed.netloc or port == 0:
+        return None
+    addr = _parse_host_ip(host)
+    if parsed.netloc.lower() != _expected_netloc(host, addr, port):
+        return None
+    return host, addr
+
+
+def _is_allowed_scheme_host(
+    scheme: str,
+    host: str,
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+) -> bool:
+    """Allow ``https`` for any valid host, or ``http`` strictly for loopback."""
+    if scheme == "https":
+        return True
+    return scheme == "http" and (host == "localhost" or (addr is not None and addr.is_loopback))
+
+
+def _validate_tap_url(url: str | None) -> str | None:
+    """Validate a TAP proxy base or endpoint URL.
+
+    Allows only ``https://`` with a valid host, or ``http://`` strictly for
+    loopback hosts (``localhost`` or a literal loopback IP). Rejects non-HTTP
+    schemes, remote plaintext ``http://``, embedded credentials, invalid or
+    leading-zero ports, percent-encoded or bracket-mismatched authorities,
+    query/params/fragments, and whitespace or control characters.
+    """
+    if not url or _has_forbidden_url_chars(url):
+        return None
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+    authority = _validate_authority(parsed)
+    if authority is None:
+        return None
+    host, addr = authority
+    if not _is_allowed_scheme_host(parsed.scheme, host, addr):
+        return None
+    return url
+
+
 def _http(method: str, url: str, headers: dict[str, str], data: bytes | None, timeout: float):
+    if _validate_tap_url(url) is None:
+        return 0, json.dumps({"error": "invalid TAP proxy URL: must use https:// or loopback http://"})
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as resp:
