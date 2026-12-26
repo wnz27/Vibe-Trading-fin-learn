@@ -13,6 +13,19 @@ type Plan = {
 const button = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50";
 const input = "rounded-md border bg-background px-2.5 py-1.5 text-sm";
 
+function BindingPreview({ plan }: { plan: Plan }) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-1 break-words rounded-md bg-muted/50 p-3 text-xs">
+      <p>{plan.binding.source_task} · {plan.binding.path_id} {plan.binding.currency} · UTC · {plan.project_id}</p>
+      <p>{t("scheduled.nautilus.strategy")} <code>{plan.binding.strategy_version}</code></p>
+      <p>{plan.next_run ? t("scheduled.nautilus.next", { day: plan.research_date, at: plan.next_run })
+        : t("scheduled.nautilus.diagnostic")}</p>
+      <p>{plan.model || t("scheduled.nautilus.facts")}</p>
+    </div>
+  );
+}
+
 export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: string }) {
   const { t } = useTranslation();
   const [series, setSeries] = useState("");
@@ -56,13 +69,7 @@ export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: str
           }} />{t("scheduled.nautilus.explain")}
         </label>
       </div>
-      {plan && <div className="space-y-1 break-words rounded-md bg-muted/50 p-3 text-xs">
-        <p>{plan.binding.source_task} · {plan.binding.path_id} {plan.binding.currency} · UTC · {plan.project_id}</p>
-        <p>{t("scheduled.nautilus.strategy")} <code>{plan.binding.strategy_version}</code></p>
-        <p>{plan.next_run ? t("scheduled.nautilus.next", { day: plan.research_date, at: plan.next_run })
-          : t("scheduled.nautilus.diagnostic")}</p>
-        <p>{plan.model || t("scheduled.nautilus.facts")}</p>
-      </div>}
+      {plan && <BindingPreview plan={plan} />}
       <button className={button} type="button" disabled={!series || busy} onClick={() => void submit()}>
         {t(plan ? "scheduled.nautilus.confirm" : "scheduled.nautilus.preview")}
       </button>
