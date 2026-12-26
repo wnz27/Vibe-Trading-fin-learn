@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.api.security import require_settings_write_auth
 from src.nautilus_daily.contract import Invalid, Record
@@ -21,9 +21,19 @@ class Selection(BaseModel):
 
 
 class Backfill(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
     research_date: date
     supplement: bool = False
+
+    @field_validator("research_date", mode="before")
+    @classmethod
+    def calendar_date(cls, value: object) -> date:
+        """Accept only the explicit UTC calendar day shown in the preview."""
+        if isinstance(value, str):
+            day = date.fromisoformat(value)
+            if day.isoformat() == value:
+                return day
+        raise ValueError("Expected YYYY-MM-DD")
 
 
 def register(app: FastAPI, auth: Callable[..., Any]) -> None:

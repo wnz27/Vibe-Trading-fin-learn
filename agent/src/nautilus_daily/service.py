@@ -33,8 +33,11 @@ from .contract import (
 )
 
 
-def _next_review(now: datetime) -> datetime:
+def _next_review(now: datetime, planned: datetime | None = None) -> datetime:
     due = start(now.date()) + timedelta(minutes=REVIEW_MINUTE)
+    # A delayed firing owns its original day. Leave today's open window due.
+    if planned and planned.date() < now.date() and now <= start(now.date()) + READ_CUTOFF:
+        return due
     return due if due > now else due + DAY
 
 
@@ -406,11 +409,13 @@ def missed_days(job: ScheduledResearchJob, now: datetime | None = None) -> list[
         return []
     now = now or datetime.now(timezone.utc)
     due = datetime.fromisoformat(job.config["next_run"])
+    waiting = {r["research_date"] for r in job.run_history if r.get("outcome") == "waiting"}
     missed = []
     while due <= now:
         day = str(due.date() - DAY)
         path = _directory(job) / f"{day}.json"
-        if not any(
+        pending = day in waiting and now <= start(due.date()) + READ_CUTOFF
+        if not pending and not any(
             begin <= _ms(due) < (end or _ms(now) + 1)
             for begin, end in job.config.get("pauses", [])
         ):
@@ -433,4 +438,4 @@ def scheduled(job: ScheduledResearchJob, now_ms: int) -> None:
     if entry["outcome"] == "waiting":
         job.next_run_at = _ms(min(now + RETRY_INTERVAL, start(day + DAY) + READ_CUTOFF))
     else:
-        job.next_run_at = _ms(_next_review(now))
+        job.next_run_at = _ms(_next_review(now, planned))

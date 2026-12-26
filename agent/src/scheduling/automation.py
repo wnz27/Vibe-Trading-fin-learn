@@ -242,6 +242,9 @@ def change_research(store, key, action, *, expected_revision=None):
                 pauses[-1][1] = now
             else:
                 pauses.append([now, None])
+        elif job.status != JobStatus.FAILED:
+            # Repeating resume must preserve a due day or a pending read retry.
+            return job
     job.paused = action == "pause"
     if not job.paused:
         job.status = JobStatus.PENDING
