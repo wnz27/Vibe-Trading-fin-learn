@@ -142,8 +142,7 @@ def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     )
 
 
-def bind(root: Path, series: str, source: str, run: Path, path_id: str) -> Record:
-    """Pin a source and a single frozen strategy path in an immutable descriptor."""
+def _binding(root: Path, series: str, source: str, run: Path, path_id: str) -> Record:
     _, spec, _ = _source(run, path_id)
     binding = dict(series_id=identifier(series), source_task=identifier(source), **spec)
     validate_binding(binding, series)
@@ -152,11 +151,21 @@ def bind(root: Path, series: str, source: str, run: Path, path_id: str) -> Recor
         and not run.resolve().is_relative_to(root.resolve()),
         "发布区与原始运行须分离",
     )
+    return binding
+
+
+def _publish_binding(root: Path, binding: Record) -> Record:
+    series = binding["series_id"]
     try:
         _commit(root / series / "series.json", binding)
     except FileExistsError:
         require(read_binding(root, series) == binding, "序列绑定冲突")
     return binding
+
+
+def bind(root: Path, series: str, source: str, run: Path, path_id: str) -> Record:
+    """Pin a source and a single frozen strategy path in an immutable descriptor."""
+    return _publish_binding(root, _binding(root, series, source, run, path_id))
 
 
 def _minute_state(row: Record, ts: int, expected: int) -> Record:
@@ -362,6 +371,17 @@ def _seal(run: Path, binding: Record, day: date, validation: Path) -> Record:
     )
 
 
+def _registration_binding(
+    root: Path, series: str, source: str, run: Path, bind_path: str | None
+) -> Record:
+    if bind_path is None:
+        return read_binding(root, series)
+    binding = _binding(root, series, source, run, bind_path)
+    if (root / series / "series.json").exists():
+        require(read_binding(root, series) == binding, "序列绑定冲突")
+    return binding
+
+
 def register(
     root: Path,
     series: str,
@@ -372,10 +392,11 @@ def register(
     *,
     exit_code: int,
     source: str,
+    bind_path: str | None = None,
 ) -> None:
     """Record a successful upstream process in the private, v2-only registry."""
     require(exit_code == 0, "研究未成功结束")
-    binding = read_binding(root, series)
+    binding = _registration_binding(root, series, source, run, bind_path)
     require(
         binding["source_task"] == source and binding["series_id"] == series,
         "来源任务不符",
@@ -394,6 +415,9 @@ def register(
         _commit(target, receipt)
     except FileExistsError:
         require(json.loads(target.read_bytes()) == receipt, "结束登记冲突")
+    # The first visible descriptor must already have an upstream receipt.
+    if bind_path is not None:
+        _publish_binding(root, binding)
 
 
 def _registered(binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
