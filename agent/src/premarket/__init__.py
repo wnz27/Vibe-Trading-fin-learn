@@ -89,8 +89,10 @@ def _quote_index(rows) -> dict[str, list[dict]]:
     index = defaultdict(list)
     if isinstance(rows, list):
         for row in rows:
-            if isinstance(row, dict) and isinstance(row.get("symbol"), str):
-                index[row["symbol"].strip().upper()].append(row)
+            try:
+                index[_symbol(row["symbol"])].append(row)
+            except (TypeError, KeyError, ValueError):
+                continue
     return index
 
 
@@ -179,12 +181,15 @@ def _notices(items, selected, start, synced, gaps):
                 relevant.append((stamp, code, title))
         except (TypeError, ValueError, KeyError):
             gaps.append("公告条目或发布时间无效，已跳过")
-    return [
+    lines = [
         f"- {code} · {title} · 发布 {stamp.isoformat()}" for stamp, code, title in sorted(relevant, reverse=True)[:5]
     ]
+    if len(relevant) > len(lines):
+        lines.append(f"另有 {len(relevant) - len(lines)} 条相关公告未列出，请查看原始快照。")
+    return lines
 
 
-def _announcements(section, selected, as_of, evidence, gaps):
+def _announcements(section, selected, as_of, evidence, gaps, previous_sync):
     try:
         origin = _origin(section, as_of, weekend=False)
         items = section["items"]
@@ -194,7 +199,8 @@ def _announcements(section, selected, as_of, evidence, gaps):
         return []
     evidence.append(dict(kind="announcements", **origin))
     synced = datetime.fromisoformat(origin["as_of"])
-    notices = _notices(items, selected, _start(as_of), synced, gaps)
+    start = previous_sync or _start(as_of)
+    notices = _notices(items, selected, start, synced, gaps)
     return [f"{origin['source']} · 同步 {origin['as_of']}", *(notices or ["暂无可核验的相关条目"])]
 
 
@@ -204,8 +210,20 @@ def build_brief(
     watchlist: list[str],
     source: Path | None = None,
     include_portfolio: bool = False,
+    previous_sync: datetime | None = None,
 ) -> dict:
-    """Prepare Markdown and its projected evidence at the scheduled local cutoff."""
+    """Prepare Markdown and its evidence at the scheduled local cutoff.
+
+    Args:
+        as_of: Timezone-aware scheduled cutoff.
+        watchlist: Selected instruments, or an empty list to use the snapshot.
+        source: Local snapshot path.
+        include_portfolio: Use Vibe's saved holdings instead of imported weights.
+        previous_sync: Last filed announcement sync, excluded from this edition.
+
+    Returns:
+        Markdown, observation time, evidence and missing inputs.
+    """
     if as_of.tzinfo is None:
         raise ValueError("盘前截止时间须含时区")
     evidence = []
@@ -221,7 +239,7 @@ def build_brief(
     section = _portfolio() if include_portfolio else snapshot.get("holdings")
     holdings, held = _holdings(section, as_of, evidence, gaps)
     lines += ["", "## 相关公告"]
-    lines.extend(_announcements(snapshot.get("announcements"), set(symbols + held), as_of, evidence, gaps))
+    lines.extend(_announcements(snapshot.get("announcements"), set(symbols + held), as_of, evidence, gaps, previous_sync))
     lines += ["", "## 持仓快照", *holdings]
     gaps = list(dict.fromkeys(gaps))
     lines += ["", "## 数据缺口", *(["- " + gap for gap in gaps] or ["无"])]

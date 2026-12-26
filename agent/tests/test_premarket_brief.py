@@ -324,3 +324,23 @@ def test_small_spot_balance_keeps_its_original_code_and_weight(render, portfolio
     report = render({}, include_portfolio=True)
     assert "BTC · 权重 100%" in report["content"]
     assert "BTC.CRYPTO" not in report["content"]
+
+
+def test_non_ascii_quote_cannot_alias_a_watchlist_code(render) -> None:
+    quote = dict(symbol="MſFT", source="NASDAQ", as_of=SYNC, close="99", currency="USD")
+    report = render({"quotes": [quote, dict(quote, symbol="AAPL", close="123")]}, ["MSFT", "AAPL"])
+    assert "99 USD" not in report["content"]
+    assert "123 USD" in report["content"]
+    assert any("MSFT" in reason for reason in report["gaps"])
+
+
+def test_announcement_limit_discloses_omitted_count(render, notices) -> None:
+    notices["items"] = [
+        dict(symbol=SYMBOL, title=f"公告第{i}项", published_at=f"2026-12-28T07:0{i}:00+08:00")
+        for i in range(7)
+    ]
+    text = render({"announcements": notices}, [SYMBOL])["content"]
+    assert "公告第1项" not in text and "公告第2项" in text
+    assert "另有 2 条" in text
+    notices["items"] = notices["items"][:5]
+    assert "另有" not in render({"announcements": notices}, [SYMBOL])["content"]

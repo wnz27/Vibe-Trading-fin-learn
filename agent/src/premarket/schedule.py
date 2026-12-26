@@ -15,6 +15,8 @@ from src.scheduling.triggers import next_due
 
 SCHEDULE = "30 8 * * 1-5"
 ZONE = "Asia/Shanghai"
+PREMARKET_DIRNAME = "premarket"
+SNAPSHOT = "snapshot.json"
 
 
 def _active(project_id: str) -> None:
@@ -26,7 +28,17 @@ def _active(project_id: str) -> None:
 def enable(
     project_id: str, watchlist: list[str], *, include_portfolio: bool, now_ms: int | None = None
 ) -> ScheduledResearchJob:
-    """Create a local-only weekday briefing for this project."""
+    """Create a local-only weekday briefing.
+
+    Args:
+        project_id: Active project receiving the brief.
+        watchlist: Fixed symbols, or an empty list to follow the snapshot.
+        include_portfolio: Read holdings from Vibe's saved portfolio.
+        now_ms: Optional scheduling clock in Unix milliseconds.
+
+    Returns:
+        The persisted job with its first planned time.
+    """
     _active(project_id)
     if not scheduler_status()["executable"]:
         raise ValueError("请先启用定时研究服务并解除暂停")
@@ -62,6 +74,13 @@ def _check(job: ScheduledResearchJob) -> str:
     return pid
 
 
+def _previous_sync(job: ScheduledResearchJob) -> datetime | None:
+    for receipt in job.run_history:
+        if receipt.get("announcement_sync"):
+            return datetime.fromisoformat(receipt["announcement_sync"])
+    return None
+
+
 def _file(job: ScheduledResearchJob, cutoff: datetime) -> NoteRevision:
     pid = _check(job)
     store = get_store()
@@ -71,13 +90,15 @@ def _file(job: ScheduledResearchJob, cutoff: datetime) -> NoteRevision:
         as_of=cutoff,
         watchlist=job.config["watchlist"],
         include_portfolio=job.config["include_portfolio"],
-        source=get_runtime_root() / "premarket" / "snapshot.json",
+        source=get_runtime_root() / PREMARKET_DIRNAME / SNAPSHOT,
+        previous_sync=_previous_sync(job),
     )
     with store._project_lock(pid):
         _check(job)
         # A previous worker may have committed the note before its scheduler receipt.
         for latest in store.list_notes(pid):
-            for prior in store.revisions(latest.note_id):
+            history = [latest] if latest.revision_number == 1 else store.revisions(latest.note_id)
+            for prior in history:
                 if prior.run_id == run_id and prior.is_premarket and prior.filed_reference:
                     return prior
         note, _ = store.save_note(
@@ -112,6 +133,9 @@ def scheduled(job: ScheduledResearchJob, now_ms: int) -> None:
     else:
         job.project_note_id = note.note_id
         job._last_project_revision = note.filed_reference
+        for source in note.evidence[0]["sources"]:
+            if source["kind"] == "announcements":
+                receipt["announcement_sync"] = source["as_of"]
         receipt.update(result="completed", project_filing="filed", filed_project_id=note.project_id,
                        project_revision=note.filed_reference, error="",
                        outcome="gap" if note.completeness == "partial" else "review")

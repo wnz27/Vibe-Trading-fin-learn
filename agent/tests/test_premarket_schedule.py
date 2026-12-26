@@ -99,6 +99,11 @@ def test_paused_brief_and_restarted_worker_keep_the_first_edition(project, tmp_p
     assert jobs.update_current(current)
     first = asyncio.run(fire(job.id, MONDAY))
     assert first.run_history[0]["outcome"] == "gap"
+    original, _ = store.filed_revision(first.run_history[0]["project_revision"])
+    store.save_note(
+        note_id=original.note_id, project_id=pid, content="Owner annotation",
+        data_as_of=original.data_as_of, evidence=[], source="user",
+    )
     recovered = jobs.get(job.id)
     recovered.next_run_at = millis(MONDAY)
     recovered.run_history = []
@@ -155,7 +160,7 @@ def test_require_live_scheduler_and_active_project(project, monkeypatch):
     assert not default_store().get("premarket_" + pid)
 
 
-@pytest.mark.parametrize("action", ["delete", "pause", "global_pause", "replace", "changed_project", "archive"])
+@pytest.mark.parametrize("action", ["delete", "pause", "global_pause", "replace", "changed_project", "different_kind", "archive"])
 def test_stale_worker_cannot_file_after_binding_change(project, action):
     from src.premarket.schedule import enable, scheduled
 
@@ -174,6 +179,8 @@ def test_stale_worker_cannot_file_after_binding_change(project, action):
         current = jobs.get(job.id)
         if action == "pause":
             current.paused = True
+        elif action == "different_kind":
+            current.internal_callable = "nautilus.daily"
         else:
             current.config["watchlist"] = ["BTCUSDT"]
         assert jobs.update_current(current)
@@ -209,3 +216,24 @@ def test_unrelated_session_with_same_run_id_is_not_a_brief(project):
     receipt = job.run_history[0]
     assert receipt["project_revision"] != other.filed_reference
     assert store.filed_revision(receipt["project_revision"])[0].evidence[0]["kind"] == "premarket"
+
+
+def test_next_brief_covers_notices_after_previous_sync_before_cutoff(project, tmp_path) -> None:
+    from src.premarket.schedule import enable
+
+    store, pid = project
+    source = tmp_path / "premarket" / "snapshot.json"
+    source.parent.mkdir()
+    job = enable(pid, ["AAPL.US"], include_portfolio=False, now_ms=millis(FRIDAY))
+    feed = dict(source="SEC", as_of="2026-12-28T08:15:00+08:00", items=[])
+    source.write_text(json.dumps({"announcements": feed}))
+    first = asyncio.run(fire(job.id, MONDAY))
+    assert first.run_history[0]["project_filing"] == "filed"
+    feed.update(as_of="2026-12-29T08:15:00+08:00", items=[
+        dict(symbol="AAPL.US", title="已同步公告", published_at="2026-12-28T08:15:00+08:00"),
+        dict(symbol="AAPL.US", title="间隔内公告", published_at="2026-12-28T08:20:00+08:00"),
+    ])
+    source.write_text(json.dumps({"announcements": feed}))
+    second = asyncio.run(fire(job.id, "2026-12-29T08:30:00+08:00"))
+    note = store.filed_revision(second.run_history[0]["project_revision"])[0]
+    assert "间隔内公告" in note.content and "已同步公告" not in note.content
