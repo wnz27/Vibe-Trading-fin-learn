@@ -1,6 +1,7 @@
 """Exercise the v2 process handoff with a synthetic, offline producer."""
 
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -130,6 +131,31 @@ def test_successful_day_cannot_start_a_second_supplier(producer):
     assert receipt.read_bytes() == before
 
 
+def test_lost_registration_requires_manual_recovery_without_another_run(producer, daily, monkeypatch):
+    from src.nautilus_daily.exporter import register
+
+    invoke, root, registry, target = producer
+
+    def disk_full(*args):
+        raise OSError(f"private storage full at {registry}")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(os, "link", disk_full)
+        with pytest.raises(SystemExit, match="2"):
+            invoke(series="daily")
+    with pytest.raises(SystemExit, match="2"):
+        invoke(series="daily", existing=True)
+    assert target.with_suffix(".starts").read_text() == "2025-04-08\n"
+    cutoff = datetime(2025, 4, 9, 0, 45, tzinfo=UTC)
+    assert publish(root, "daily", FIRST, registry=registry, now=cutoff - timedelta(minutes=5)) is None
+    gap = publish(root, "daily", FIRST, registry=registry, now=cutoff)
+    assert json.loads(gap.read_bytes())["gaps"] == ["上游已尝试，结束登记未完成"]
+    assert str(registry) not in gap.read_text() and "storage full" not in gap.read_text()
+    register(root, "daily", FIRST, registry, target, daily[2], exit_code=0, source="perp")
+    fixed = json.loads(publish(root, "daily", FIRST, registry=registry).read_bytes())
+    assert fixed["status"] == "complete" and fixed["supersedes"] == 1
+
+
 @pytest.mark.parametrize("planned", ["2025-04-09T00:10:00", "2099-04-09T00:10:00Z", "next_close"])
 def test_invalid_or_unclosed_day_does_not_consume_a_run(producer, planned):
     invoke, _, _, target = producer
@@ -155,6 +181,23 @@ def test_failed_or_interrupted_supplier_never_registers_a_passed_manifest(produc
     assert invoke("--bind-path", PATH, code=code) == status
     assert json.loads((target / "run.json").read_bytes())["status"] == "passed"
     assert not list(registry.rglob("*.json")) and not (root / "btc").exists()
+    with pytest.raises(SystemExit, match="2"):
+        invoke("--bind-path", PATH, existing=True)
+    assert target.with_suffix(".starts").read_text() == "2025-04-08\n"
+
+
+def test_failed_producer_emits_a_specific_gap_after_the_window(producer):
+    from src.nautilus_daily.dispatch import dispatch
+
+    invoke, root, registry, _ = producer
+    assert invoke(series="daily", code=7) == 7
+    (marker,) = registry.glob("*.attempt")
+    assert marker.stat().st_mode & 0o077 == 0 and not list(root.rglob("*.attempt"))
+    due = datetime(2025, 4, 9, 0, 10, tzinfo=UTC)
+    assert dispatch(root, "daily", registry, now=due, enable=True) == []
+    (published,) = dispatch(root, "daily", registry, now=due + timedelta(minutes=35))
+    summary = json.loads(published.read_bytes())
+    assert summary["gaps"] == ["研究未成功结束"] and summary["wealth_delta"] is None
 
 
 @pytest.mark.parametrize("fault", ["wrong_day", "diagnostic", "invalid_proof", "changed_artifact"])

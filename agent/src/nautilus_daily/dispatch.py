@@ -24,6 +24,7 @@ from .exporter import publish
 
 
 OPEN = timedelta(minutes=10)
+SCHEDULE_DIR = ".dispatch"
 
 
 def _first(now: datetime) -> datetime:
@@ -63,11 +64,22 @@ def dispatch(
     now: datetime | None = None,
     enable: bool = False,
 ) -> list[Path]:
-    """Catch up every enabled UTC close, returning finished publication paths."""
+    """Catch up every enabled UTC close.
+
+    Args:
+        root: Public summary directory.
+        series: Operator-selected research series.
+        registry: Private producer receipt directory.
+        now: Timezone-aware clock for this invocation.
+        enable: Initialize a new schedule if it does not exist.
+
+    Returns:
+        Paths of published or recovered daily summaries.
+    """
     now = now or datetime.now(UTC)
     require(now.tzinfo is not None, "计划时刻须有时区")
     now = now.astimezone(UTC)
-    directory = registry / ".dispatch"
+    directory = registry / SCHEDULE_DIR
     path = directory / f"{identifier(series)}.json"
     require(
         not directory.resolve().is_relative_to(root.resolve()) and not directory.is_symlink() and not path.is_symlink(),
@@ -81,6 +93,7 @@ def dispatch(
 
 
 def _advance(path: Path, root: Path, series: str, registry: Path, now: datetime, enable: bool) -> list[Path]:
+    state: Record
     if path.exists():
         state = json.loads(path.read_bytes())
         require(state["root"] == str(root.resolve()), "发布位置已变更")

@@ -8,8 +8,8 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .contract import DAY, identifier, read_binding, require
-from .exporter import register
+from .contract import DAY, Invalid, identifier, read_binding, require
+from .exporter import attempt_path, register
 
 
 def _preflight(args: argparse.Namespace) -> None:
@@ -24,9 +24,11 @@ def _preflight(args: argparse.Namespace) -> None:
     )
     if args.bind_path is not None:
         identifier(args.bind_path)
-        if not (root / series / "series.json").exists():
-            return
-    binding = read_binding(args.root, series)
+    try:
+        binding = read_binding(args.root, series)
+    except FileNotFoundError:
+        require(args.bind_path is not None, "首次登记须指定 --bind-path")
+        return
     require(
         binding["source_task"] == source
         and binding["mode"] == "simulation"
@@ -54,14 +56,38 @@ def _produce(command: list[str], runs: Path, day: date) -> tuple[int, Path]:
     return child.returncode, run
 
 
+def _produce_once(args: argparse.Namespace, day: date) -> tuple[int, Path]:
+    # A lost exit or failed registration cannot prove that the run is safe to repeat.
+    marker = attempt_path(args.registry, args.series, day)
+    try:
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise Invalid("当日已尝试启动，请核实原始退出记录并人工恢复登记") from None
+    try:
+        os.fsync(fd)
+        directory = os.open(args.registry, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        code, run = _produce(args.command[1:], args.runs.resolve(), day)
+        if code:
+            os.write(fd, b"failed")
+            os.fsync(fd)
+        return code, run
+    finally:
+        os.close(fd)
+
+
 def _run(args: argparse.Namespace, day: date) -> int:
     _preflight(args)
-    args.registry.mkdir(parents=True, exist_ok=True)
-    with (args.registry / f".{args.series}.lock").open("a") as lock:
+    args.registry.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(args.registry / f".{args.series}.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         folder = args.registry / args.series / str(day)
         require(not any(folder.glob("*.json")), "当日已有成功结束登记，请勿重复启动")
-        code, run = _produce(args.command[1:], args.runs.resolve(), day)
+        code, run = _produce_once(args, day)
         if code:
             return code if code > 0 else 128 - code
         register(

@@ -13,6 +13,7 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 Record = dict[str, Any]
+SERIES_FILE = "series.json"
 DAY = timedelta(days=1)
 EXPORT_CUTOFF = timedelta(minutes=45)
 READ_CUTOFF = EXPORT_CUTOFF + timedelta(minutes=1)
@@ -188,6 +189,7 @@ GAPS = (
     "事件缺失或乱序",
     "正式校验未通过",
     "未收到成功结束登记",
+    "上游已尝试，结束登记未完成",
     "存在多个候选运行",
     "来源与结束登记不一致",
     "来源文件缺失或损坏",
@@ -454,7 +456,7 @@ def read_binding(root: Path, series: str) -> Record:
     """Load a dedicated, operator-published descriptor."""
     with ExitStack() as stack:
         parent = _open(stack, str(root))
-        result = _read(_open(stack, identifier(series), parent), "series.json")
+        result = _read(_open(stack, identifier(series), parent), SERIES_FILE)
     validate_binding(result, series)
     return result
 

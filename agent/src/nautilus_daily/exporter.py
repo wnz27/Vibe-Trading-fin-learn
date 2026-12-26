@@ -15,6 +15,7 @@ from pathlib import Path
 from .contract import (
     ALL_IMPACTS,
     EXPORT_CUTOFF,
+    SERIES_FILE,
     VALUATION,
     WIN_RATE_PLACES,
     BALANCE,
@@ -157,7 +158,7 @@ def _binding(root: Path, series: str, source: str, run: Path, path_id: str) -> R
 def _publish_binding(root: Path, binding: Record) -> Record:
     series = binding["series_id"]
     try:
-        _commit(root / series / "series.json", binding)
+        _commit(root / series / SERIES_FILE, binding)
     except FileExistsError:
         require(read_binding(root, series) == binding, "序列绑定冲突")
     return binding
@@ -377,7 +378,7 @@ def _registration_binding(
     if bind_path is None:
         return read_binding(root, series)
     binding = _binding(root, series, source, run, bind_path)
-    if (root / series / "series.json").exists():
+    if (root / series / SERIES_FILE).exists():
         require(read_binding(root, series) == binding, "序列绑定冲突")
     return binding
 
@@ -394,7 +395,19 @@ def register(
     source: str,
     bind_path: str | None = None,
 ) -> None:
-    """Record a successful upstream process in the private, v2-only registry."""
+    """Record a successful upstream process in the private, v2-only registry.
+
+    Args:
+        root: Directory with published summaries.
+        series: Bound research series.
+        day: Original UTC research date.
+        registry: Private completion directory outside the publication tree.
+        run: Original run directory.
+        validation: Original validation file.
+        exit_code: Observed exit status of the producer.
+        source: Upstream task name.
+        bind_path: Optional strategy path for a first binding.
+    """
     require(exit_code == 0, "研究未成功结束")
     binding = _registration_binding(root, series, source, run, bind_path)
     require(
@@ -420,10 +433,21 @@ def register(
         _publish_binding(root, binding)
 
 
+def attempt_path(registry: Path, series: str, day: date) -> Path:
+    """Keep attempts separate from immutable JSON completion receipts."""
+    return registry / f".{series}-{day}.attempt"
+
+
 def _registered(binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
     candidates = list(
         (registry / binding["series_id"] / day.isoformat()).glob("*.json")
     )
+    if not candidates:
+        marker = attempt_path(registry, binding["series_id"], day)
+        if marker.is_file() and not marker.is_symlink():
+            with marker.open("rb") as attempt:
+                failed = attempt.read(7) == b"failed"
+            raise Invalid("研究未成功结束" if failed else "上游已尝试，结束登记未完成")
     if run_id:
         selected = identifier(run_id)
         candidates = [path for path in candidates if path.stem == selected]

@@ -23,8 +23,12 @@ PYTHONPATH="$VIBE/agent" "$V2_PY" -m src.nautilus_daily.upstream \
   -- env PYTHONPATH="${PYTHONPATH:-}" "$PRODUCER" --runs "$RUNS" --validation "$VALIDATION"
 ```
 
-首次使用 `--bind-path` 明确路径。校验通过后先保存 `$REG/btc-daily/<研究日>/<运行 ID>.json`，再发布 `$PUB/btc-daily/series.json`。此后可省略 `--bind-path`。同一序列使用同一个私有登记目录。并发启动或同日已有正式登记时会拒绝再次启动。按[日更说明](nautilus-daily.md#配置日更)启用独立导出计划和 Vibe 复盘。
+首次使用 `--bind-path` 明确路径。校验通过后先保存 `$REG/btc-daily/<研究日>/<运行 ID>.json`，再发布 `$PUB/btc-daily/series.json`。此后可省略 `--bind-path`。按[日更说明](nautilus-daily.md#配置日更)启用独立导出计划和 Vibe 复盘。
+
+同一序列始终使用同一个私有登记目录。启动前会独占创建并持久保存 `$REG/.btc-daily-<研究日>.attempt`，仅任务所属用户可读写。即使上游中途退出、机器重启或登记写入失败，同日也会拒绝再次启动。保留尝试标记和样本外登记。
 
 ## 中断与恢复
 
-进程非零退出、信号中断、旧运行目录、证据无效或覆盖不足时，不登记成功。保留原始产物和退出日志，先检查上游状态和原样本外登记，禁止自动重跑正式研究。若上游已正常结束且有原始退出证明，可按原日执行 [bind 与 register](nautilus-daily.md#配置日更) 恢复缺失的步骤。如摘要已经发布缺口，再按[补报说明](nautilus-daily.md#恢复与停用)补齐原日。
+保留原始产物和退出日志。已绑定的序列在检查窗口结束后，进程非零退出会显示「研究未成功结束」，已尝试启动但缺少回执会显示「上游已尝试，结束登记未完成」。这些提示不包含上游的异常文本或目录。
+
+先人工核对原定研究日、退出记录、运行 ID、原始校验文件和样本外登记。只有能证明原任务正常退出且产物有效时，才按原日执行 [bind 与 register](nautilus-daily.md#配置日更) 恢复缺失的步骤。有效的成功登记优先于尝试标记。如已发布缺口，再按[补报说明](nautilus-daily.md#恢复与停用)补齐原日。若进程失败或无法证实成功退出，保留缺口，不重跑正式研究。
