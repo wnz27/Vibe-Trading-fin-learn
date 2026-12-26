@@ -88,3 +88,15 @@ it("offers model interpretation only for a job with confirmed model access", () 
   rerender(<NautilusRecovery id="with-consent" refresh={refresh} canExplain />);
   expect(screen.getByText("Add interpretation")).toBeVisible();
 });
+
+it("shows a paused formal receiver without labeling it as a diagnostic", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    ...pendingPlan, next_run: null, research_date: null,
+    binding: { series_id: "btc-daily", mode: "simulation", path_id: "BTCUSDT-50000-adaptive" },
+  });
+  render(<NautilusSetup projectId="project" refresh={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "btc-daily" } });
+  fireEvent.click(screen.getByText("Preview binding"));
+  expect(await screen.findByText("Paused")).toBeVisible();
+  expect(screen.queryByText(/Historical diagnostics only/)).not.toBeInTheDocument();
+});

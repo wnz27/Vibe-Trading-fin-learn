@@ -96,6 +96,18 @@ def _waiting(series: str) -> Record:
     return dict(series_id=identifier(series), mode="simulation", pending=True)
 
 
+def _job_id(project_id: str, series: str) -> str:
+    return f"nautilus_{project_id}_{series}"
+
+
+def _preview_due(project_id: str, series: str, now: datetime) -> datetime | None:
+    # Confirming a producer keeps the receiver's original day and retry slot.
+    job = default_store().get(_job_id(project_id, series))
+    if job and job.is_nautilus_review and job.config["binding"].get("pending"):
+        return None if job.paused else datetime.fromtimestamp(job.next_run_at / 1000, timezone.utc)
+    return _next_review(now)
+
+
 def _selection(root: Path, series: str, wait_for_source: bool) -> Record:
     try:
         binding = read_binding(root, series)
@@ -121,20 +133,20 @@ def preview(
     require(not (wait_for_source and explain), "等待接入时只记录缺口，不能授权模型")
     binding = _selection(root, series, wait_for_source)
     now = now or datetime.now(timezone.utc)
-    due = _next_review(now)
-    diagnostic = binding["mode"] == "diagnostic"
+    due = None
     _check_project_mode(project_id, binding["mode"])
-    if not diagnostic:
+    if binding["mode"] == "simulation":
         from src.scheduled_research.service import scheduler_status
 
         require(scheduler_status()["executable"], "请先启用定时服务并解除研究暂停")
+        due = _preview_due(project_id, series, now)
     return dict(
         project_id=project_id,
         binding=binding,
         root_id=digest({"root": str(root)}),
         model=report.authorized_model()[0] if explain else "",
-        next_run=None if diagnostic else due.isoformat(),
-        research_date=None if diagnostic else (due.date() - DAY).isoformat(),
+        next_run=due.isoformat() if due else None,
+        research_date=(due.date() - DAY).isoformat() if due else None,
     )
 
 
@@ -165,7 +177,7 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
     _active(pid)
     target = plan["next_run"]
     job = ScheduledResearchJob(
-        id=f"nautilus_{pid}_{series}",
+        id=_job_id(pid, series),
         title=f"Nautilus · {series}",
         prompt=plan["binding"].get("path_id", "正式来源待接入，仅记录每日缺口"),
         project_id=pid,
@@ -179,10 +191,10 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
         config=plan,
     )
     with locked(_directory(job).parent / f"{pid}.lock"):
+        current = default_store().get(job.id)
         pending = plan["binding"].get("pending", False)
         expected = preview(pid, series, explain=bool(plan["model"]), wait_for_source=pending, now=now)
         require(digest(plan) == digest(expected), "预览已变化，请重新确认")
-        current = default_store().get(job.id)
         if current and current.config.get("binding", {}).get("pending") and not pending:
             return _confirm_source(current, job)
         default_store().create(job)
@@ -197,7 +209,7 @@ def _check(job: ScheduledResearchJob) -> None:
         current
         and current.is_nautilus_review
         and current.config == job.config
-        and job.id == f"nautilus_{job.project_id}_{job.config['binding']['series_id']}"
+        and job.id == _job_id(job.config["project_id"], job.config["binding"]["series_id"])
         and current.project_id == job.project_id == job.config["project_id"]
         and current.created_at == job.created_at
         and (not current.paused or job.config["binding"]["mode"] == "diagnostic")

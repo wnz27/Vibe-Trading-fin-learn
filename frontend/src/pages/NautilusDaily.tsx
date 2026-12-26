@@ -32,7 +32,7 @@ function BindingPreview({ plan }: { plan: Plan }) {
         </>
       )}
       <p>{plan.next_run ? t("scheduled.nautilus.next", { day: plan.research_date, at: plan.next_run })
-        : t("scheduled.nautilus.diagnostic")}</p>
+        : t(plan.binding.mode === "diagnostic" ? "scheduled.nautilus.diagnostic" : "automation.paused")}</p>
       {!plan.binding.pending && <p>{plan.model || t("scheduled.nautilus.facts")}</p>}
     </div>
   );

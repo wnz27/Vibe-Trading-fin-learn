@@ -120,11 +120,34 @@ def test_confirmed_source_does_not_resume_a_paused_receiver_or_drop_checks(missi
     register(root, "daily", FIRST, run.parent / "registry", run, proof,
              exit_code=0, source="perp", bind_path=PATH)
     plan = preview(pid, "daily", explain=False, now=START)
+    assert plan["next_run"] is plan["research_date"] is None
     current = enable(plan, now=START)
     assert current.paused
     assert current.run_history[0] == original
     assert current.config["pauses"][-1][1] is None
     assert current.config["binding"]["path_id"] == PATH
+
+
+def test_confirmation_tracks_the_waiting_receivers_actual_retry(missing, daily):
+    _, pid = missing
+    root, run, proof = daily
+    job = enable(pending(pid), now=START)
+    scheduled(job, job.next_run_at)
+    assert default_store().update_current(job)
+    register(root, "daily", FIRST, run.parent / "registry", run, proof,
+             exit_code=0, source="perp", bind_path=PATH)
+    now = START + timedelta(minutes=6)
+    plan = preview(pid, "daily", explain=False, now=now)
+    assert plan["next_run"] == "2025-04-09T00:20:00+00:00" and plan["research_date"] == str(FIRST)
+    scheduled(job, job.next_run_at)
+    assert default_store().update_current(job)
+    now += timedelta(minutes=5)
+    with pytest.raises(Invalid, match="预览已变化"):
+        enable(plan, now=now)
+    updated = preview(pid, "daily", explain=False, now=now)
+    confirmed = enable(updated, now=now)
+    assert updated["next_run"] == "2025-04-09T00:25:00+00:00"
+    assert confirmed.next_run_at == job.next_run_at
 
 
 def test_receiver_declines_a_different_publication_root(missing, daily, monkeypatch) -> None:
