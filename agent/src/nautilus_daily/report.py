@@ -33,15 +33,18 @@ class ReviewEntry(TypedDict):
 
 def authorized_model() -> tuple[str, Callable[[Record], str]]:
     """Pin the configured model and endpoint. Exclude agents and tool-capable CLI sessions."""
-    from src.providers.settings import resolve_config
+    from src.providers.registry import get_provider_capabilities
+    from src.providers.selection import configured_selection, validate_model_selection
+    from src.providers.settings import current_settings
 
-    config = resolve_config()
+    settings = current_settings()
+    selection = configured_selection(settings)
     require(
-        config.model
-        and config.backend in ("openai_compatible", "anthropic", "deepseek")
-        and (config.api_key or (config.backend == "anthropic" and config.auth_token)),
+        get_provider_capabilities(selection.provider).backend
+        in ("openai_compatible", "anthropic", "deepseek"),
         "请先配置可用的对话模型或选择仅事实版",
     )
+    _, config = validate_model_selection(selection.to_dict(), settings=settings)
     pin = f"{config.provider}/{config.model} · {digest({'url': config.base_url})[:12]}"
 
     def choose(facts: Record) -> str:
@@ -67,9 +70,14 @@ def authorized_model() -> tuple[str, Callable[[Record], str]]:
                 ],
                 timeout=MODEL_TIMEOUT_SECONDS,
             )
-            if reply.has_tool_calls or reply.content_filter_triggered:
+            if (
+                reply.has_tool_calls
+                or reply.content_filter_triggered
+                or reply.finish_reason not in ("stop", "end_turn")
+                or not isinstance(reply.content, str)
+            ):
                 return ""
-            return reply.content or ""
+            return reply.content
         finally:
             client.close()
 
@@ -97,9 +105,10 @@ def _options(data: Record) -> dict[str, tuple[str, str]]:
             f"浮盈变化为 {number(floating)} USDT（`closing.floating − opening.floating`）。期初浮盈已计入期初财富，不能重复计入今日收益。",
             "核对两端标记价，摘要无法证明盘中估值轨迹。",
         )
-    if Decimal(data["funding"]):
+    funding = Decimal(data["funding"])
+    if funding:
         result["funding"] = (
-            f'当日实际{"收取" if Decimal(data["funding"]) > 0 else "支付"}资金费 {data["funding"].lstrip("-")} USDT（`funding`）。费率更新本身不改变财富。',
+            f'当日实际{"支付" if funding.is_signed() else "收取"}资金费 {data["funding"].lstrip("-")} USDT（`funding`）。费率更新本身不改变财富。',
             "对照结算事件确认入账时间和方向，摘要未列各次费率。",
         )
     if Decimal(data["maker"]) or Decimal(data["taker"]):
@@ -115,35 +124,31 @@ def _options(data: Record) -> dict[str, tuple[str, str]]:
     return result
 
 
+def _facts(data: Record) -> Record:
+    fields = ("fills", "submitted", "gross", "maker", "taker", "funding", "topup", "withdrawn", "wealth_delta")
+    facts = {key: data[key] for key in fields}
+    for name in ("opening", "closing"):
+        facts[name] = {key: data[name][key] for key in BALANCE if key in data[name]}
+    return facts
+
+
 def explain(data: Record, pin: str) -> tuple[list[str], str]:
     """Return only grounded explanation IDs, never a model-generated number or claim."""
     if not pin:
         return [], "未授权模型解释"
-    options = _options(data)
     try:
         current, choose = authorized_model()
         if current != pin:
             return [], "模型授权已变化"
-        # No free text, provenance, project identifiers or raw ledger reaches the model.
-        facts = {
-            k: data[k]
-            for k in (
-                "opening",
-                "closing",
-                "fills",
-                "submitted",
-                "gross",
-                "maker",
-                "taker",
-                "funding",
-                "topup",
-                "withdrawn",
-                "wealth_delta",
-            )
-        }
+        facts = _facts(data)
+        options = _options(facts)
         raw = choose(dict(facts=facts, choices=options))
     except Exception:
         return [], "模型未返回可核实结果，请先核对请求记录"
+    return _checked_choices(raw, options)
+
+
+def _checked_choices(raw: str, options: dict[str, tuple[str, str]]) -> tuple[list[str], str]:
     try:
         keys = json.loads(raw)
         if (
@@ -156,6 +161,77 @@ def explain(data: Record, pin: str) -> tuple[list[str], str]:
     except (ValueError, TypeError, RecursionError):
         pass
     return [], "模型输出未通过证据核验"
+
+
+def _activity_lines(data: Record, entry: ReviewEntry) -> list[str]:
+    day = entry["research_date"]
+    lines = [f'分钟点 {data["minute_count"]}，对账差额 {data["difference"]} USDT。']
+    if entry["error"]:
+        lines.append(f'仅事实版 · {entry["error"]}，解释缺失。')
+    lines += [
+        "",
+        "## 活动与财富对账（USDT）",
+        f'信号 {data["signals"]} · 提交 {data["submitted"]} · 成交 {data["fills"]} · 平仓 {data["closed"]} · 胜率（比例）{data["win_rate"] or "无样本"}',
+        "",
+        "| 时点 | 场内权益 | 储备 | 累计提现 | 浮盈 | 总财富 |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for key, label in (("opening", "期初"), ("closing", "期末")):
+        lines.append(
+            f"| {label} | " + " | ".join(data[key][k] for k in BALANCE) + " |"
+        )
+    lines += [
+        "",
+        f'补份 {data["topup"]} · 提现 {data["withdrawn"]}（内部划转）',
+        f'净变动 **{data["wealth_delta"]}** = 毛盈亏 {data["gross"]} + 浮盈变化（{data["closing"]["floating"]} − {data["opening"]["floating"]}）'
+        f' − Maker {data["maker"]} − Taker {data["taker"]} + 资金费（{data["funding"]}）',
+        "",
+        "## 值得复查的变化" if entry["choices"] else "## 解释缺失",
+    ]
+    options = _options(data)
+    lines.extend(f"- {day} UTC · {options[k][0]}" for k in entry["choices"])
+    lines += ["", "## 待验证问题"]
+    lines.extend(f"- {options[k][1]}" for k in entry["choices"])
+    if not entry["choices"]:
+        lines.append("核对原始凭据，确认模型请求状态后可补充解释。")
+    return lines
+
+
+def _gap_lines(data: Record, entry: ReviewEntry) -> list[str]:
+    day = entry["research_date"]
+    interval = f'{data["gap_start"]} 至 {data["gap_end"]}' if data else f"{day} UTC 全日"
+    affected = (
+        "分钟覆盖、估值和盈亏归因"
+        if data.get("affected") == VALUATION
+        else "活动、估值、胜率及盈亏归因"
+    )
+    return [
+        f'缺口 · {entry["error"]}。最后检查 {entry["checked_at"]}。',
+        f"影响区间 {interval}。{affected}无法核实。",
+        f"核对来源结束登记、发布目录与读取权限，修复后在 Automations 选择 {day} 补报。",
+    ]
+
+
+def _evidence_lines(data: Record, entry: ReviewEntry) -> list[str]:
+    day = entry["research_date"]
+    lines = ["", "## 证据索引", f'任务 `{entry["job"]}` · 研究日 {day} UTC']
+    if data:
+        lines += [
+            f'区间 ({data["period_start"]}, {data["period_end"]}] · 发布 {data["published_at"]}',
+            f'输入 r{data["revision"]} · 指纹 `{entry["fingerprint"]}`',
+        ]
+        if data["run_id"]:
+            span = data["event_range"]
+            lines += [
+                f'运行 `{data["run_id"]}` · 路径 `{data["path_id"]}` · 事件 '
+                + (
+                    f"{span[0]}–{span[1]}"
+                    if span
+                    else ("未知" if data["status"] == "gap" else "无")
+                ),
+                f'引擎 {data["engine_version"]} · 冻结 `{data["freeze_id"]}`',
+            ]
+    return lines
 
 
 def render(binding: Record, entry: ReviewEntry) -> str:
@@ -182,68 +258,8 @@ def render(binding: Record, entry: ReviewEntry) -> str:
             f'[前版 `{entry["previous"]}`](/projects/{entry["project_id"]}?note={entry["previous"]}) · {entry["reason"]}'
         )
     if entry["outcome"] == "gap":
-        interval = (
-            f'{data["gap_start"]} 至 {data["gap_end"]}' if data else f"{day} UTC 全日"
-        )
-        affected = (
-            "分钟覆盖、估值和盈亏归因"
-            if data.get("affected") == VALUATION
-            else "活动、估值、胜率及盈亏归因"
-        )
-        lines.extend(
-            [
-                f'缺口 · {entry["error"]}。最后检查 {entry["checked_at"]}。',
-                f"影响区间 {interval}。{affected}无法核实。",
-                f"核对来源结束登记、发布目录与读取权限，修复后在 Automations 选择 {day} 补报。",
-            ]
-        )
+        lines.extend(_gap_lines(data, entry))
     else:
-        lines.append(
-            f'分钟点 {data["minute_count"]}，对账差额 {data["difference"]} USDT。'
-        )
-        if entry["error"]:
-            lines.append(f'仅事实版 · {entry["error"]}，解释缺失。')
-        lines += [
-            "",
-            "## 活动与财富对账（USDT）",
-            f'信号 {data["signals"]} · 提交 {data["submitted"]} · 成交 {data["fills"]} · 平仓 {data["closed"]} · 胜率（比例）{data["win_rate"] or "无样本"}',
-            "",
-            "| 时点 | 场内权益 | 储备 | 累计提现 | 浮盈 | 总财富 |",
-            "|---|---:|---:|---:|---:|---:|",
-        ]
-        for key, label in (("opening", "期初"), ("closing", "期末")):
-            lines.append(
-                f"| {label} | " + " | ".join(data[key][k] for k in BALANCE) + " |"
-            )
-        lines += [
-            "",
-            f'补份 {data["topup"]} · 提现 {data["withdrawn"]}（内部划转）',
-            f'净变动 **{data["wealth_delta"]}** = 毛盈亏 {data["gross"]} + 浮盈变化（{data["closing"]["floating"]} − {data["opening"]["floating"]}）'
-            f' − Maker {data["maker"]} − Taker {data["taker"]} + 资金费（{data["funding"]}）',
-            "",
-            "## 值得复查的变化" if entry["choices"] else "## 解释缺失",
-        ]
-        options = _options(data)
-        lines.extend(f"- {day} UTC · {options[k][0]}" for k in entry["choices"])
-        lines += ["", "## 待验证问题"]
-        lines.extend(f"- {options[k][1]}" for k in entry["choices"])
-        if not entry["choices"]:
-            lines.append("核对原始凭据，确认模型请求状态后可补充解释。")
-    lines += ["", "## 证据索引", f'任务 `{entry["job"]}` · 研究日 {day} UTC']
-    if data:
-        lines += [
-            f'区间 ({data["period_start"]}, {data["period_end"]}] · 发布 {data["published_at"]}',
-            f'输入 r{data["revision"]} · 指纹 `{entry["fingerprint"]}`',
-        ]
-        if data["run_id"]:
-            span = data["event_range"]
-            lines += [
-                f'运行 `{data["run_id"]}` · 路径 `{data["path_id"]}` · 事件 '
-                + (
-                    f"{span[0]}–{span[1]}"
-                    if span
-                    else ("未知" if data["status"] == "gap" else "无")
-                ),
-                f'引擎 {data["engine_version"]} · 冻结 `{data["freeze_id"]}`',
-            ]
+        lines.extend(_activity_lines(data, entry))
+    lines.extend(_evidence_lines(data, entry))
     return "\n".join(lines)
