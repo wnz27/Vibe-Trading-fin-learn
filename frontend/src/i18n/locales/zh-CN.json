@@ -1101,6 +1101,27 @@
     "hint": "研究任务需要保持服务在线，执行时可能产生模型费用。"
   },
   "scheduled": {
+    "nautilus": {
+      "series": "研究序列",
+      "explain": "授权模型解释脱敏数字（可能产生费用）",
+      "saved": "已保存绑定",
+      "strategy": "冻结策略",
+      "next": "研究日 {{day}} · 下次执行 {{at}}",
+      "diagnostic": "仅历史诊断演练 · 按日手动补报",
+      "facts": "仅事实版",
+      "confirm": "确认绑定",
+      "preview": "预览绑定",
+      "day": "UTC 研究日",
+      "backfill": "补报",
+      "supplement": "补充解释",
+      "missing": "查漏跑日期",
+      "none": "无漏跑日期",
+      "review": "复盘已归档",
+      "gap": "数据缺口",
+      "waiting": "等待摘要",
+      "failed": "归档失败",
+      "title": "NautilusTrader 每日复盘"
+    },
     "pauseHint": "暂停后，正在进行的研究和推送会继续。",
     "schedulerPaused": "已暂停。恢复后，到期的任务可能立即开始。",
     "resumeResearch": "恢复定时研究",

@@ -1107,6 +1107,27 @@
     "hint": "Research runs while the server is online and may incur model fees."
   },
   "scheduled": {
+    "nautilus": {
+      "series": "Research series",
+      "explain": "Allow model interpretation of sanitized figures (may incur fees)",
+      "saved": "Binding saved",
+      "strategy": "Frozen strategy",
+      "next": "Research day {{day}} · Next run {{at}}",
+      "diagnostic": "Historical diagnostics only · Manual backfill",
+      "facts": "Facts only",
+      "confirm": "Confirm binding",
+      "preview": "Preview binding",
+      "day": "UTC research day",
+      "backfill": "Backfill",
+      "supplement": "Add interpretation",
+      "missing": "Find missed days",
+      "none": "No missed days",
+      "review": "Filed review",
+      "gap": "Data gap",
+      "waiting": "Waiting for summary",
+      "failed": "Filing failed",
+      "title": "NautilusTrader daily review"
+    },
     "pauseHint": "Pausing leaves ongoing studies and deliveries active.",
     "schedulerPaused": "Paused. Overdue tasks may start when you resume.",
     "resumeResearch": "Resume research",

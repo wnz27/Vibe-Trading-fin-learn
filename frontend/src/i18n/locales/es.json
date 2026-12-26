@@ -1107,6 +1107,27 @@
     "hint": "La investigación requiere un servidor activo y puede generar gastos del modelo."
   },
   "scheduled": {
+    "nautilus": {
+      "series": "Serie de investigación",
+      "explain": "Permitir que el modelo interprete cifras anonimizadas (puede tener coste)",
+      "saved": "Vínculo guardado",
+      "strategy": "Estrategia fijada",
+      "next": "Día de estudio {{day}} · Próxima ejecución {{at}}",
+      "diagnostic": "Solo diagnóstico histórico · Completar manualmente",
+      "facts": "Solo hechos",
+      "confirm": "Confirmar vínculo",
+      "preview": "Vista previa del vínculo",
+      "day": "Día de estudio UTC",
+      "backfill": "Completar",
+      "supplement": "Añadir interpretación",
+      "missing": "Buscar días pendientes",
+      "none": "Sin días pendientes",
+      "review": "Revisión archivada",
+      "gap": "Faltan datos",
+      "waiting": "Esperando resumen",
+      "failed": "Error al archivar",
+      "title": "Revisión diaria de NautilusTrader"
+    },
     "pauseHint": "Los estudios y envíos en curso continuarán.",
     "schedulerPaused": "En pausa. Las tareas vencidas pueden iniciarse al reanudar.",
     "resumeResearch": "Reanudar estudios",

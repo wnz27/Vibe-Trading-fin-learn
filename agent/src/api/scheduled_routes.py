@@ -409,6 +409,7 @@ class ScheduledRunResponse(BaseModel):
     paused: bool = False
     execution_result: Optional[str] = None
     run_history: list[dict[str, Any]] = Field(default_factory=list)
+    nautilus: bool = False
 
     id: str
     prompt: str
@@ -496,6 +497,7 @@ def _job_to_response(job: ScheduledResearchJob) -> "ScheduledRunResponse":
     return ScheduledRunResponse(
         **payload,
         revision=_job_revision(job),
+        nautilus=job.internal_callable == "nautilus.daily",
         last_verdict=last_verdict,
         delivery_status=delivery.get("status", "none"),
         delivery_error=delivery.get("error"),
@@ -560,6 +562,9 @@ def register_scheduled_routes(
         require_auth = host.require_auth
 
     from src.api.automation_routes import register_automation_routes
+    from src.api.nautilus_routes import register as register_nautilus
+
+    register_nautilus(app, require_auth)
 
     register_automation_routes(app, require_auth, _get_scheduled_research_store, _job_to_response)
     # --- Routes ---
@@ -676,6 +681,8 @@ def register_scheduled_routes(
                 status_code=404, detail=f"scheduled run {job_id} not found"
             )
         guard_system_job_mutation(job.id, job.source_type)
+        if job.internal_callable == "nautilus.daily":
+            raise HTTPException(409, "Nautilus 绑定不可更改，请停用后重新预览")
         _check_revision(job, revision)
         if job.status == JobStatus.RUNNING or active_briefing(job):
             raise HTTPException(

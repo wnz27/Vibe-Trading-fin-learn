@@ -446,7 +446,7 @@ class ScheduledResearchExecutor:
         if current is None or not self._same_record(current, job) or not is_due(current, now_ms):
             return
         job = current
-        if job.executor_kind == "prompt" and self._store.research_paused:
+        if (job.executor_kind == "prompt" or job.internal_callable == "nautilus.daily") and self._store.research_paused:
             return
         if job.executor_kind == "prompt" and not job.consecutive_failures:
             # Skip stale briefings after downtime, never replay an entire backlog.
@@ -545,6 +545,13 @@ class ScheduledResearchExecutor:
         advances past completion instead of re-firing immediately.
         """
         job.last_run_at = now_ms
+        if not dispatch_error and job.executor_kind == "internal" and job.internal_callable == "nautilus.daily":
+            # The local result includes its filing receipt and next check, independently of chat delivery.
+            job.execution_result = job.run_history[0]["result"]
+            job.status = JobStatus.PENDING if job.run_history[0]["outcome"] == "waiting" else JobStatus.COMPLETED
+            job.last_error = job.failure_kind = None
+            self._persist_completion(job)
+            return
         if dispatch_error:
             job.execution_result = "failed"
             # A failed dispatch has no session. Earlier delegated receipts

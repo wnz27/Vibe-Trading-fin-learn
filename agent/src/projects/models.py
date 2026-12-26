@@ -307,7 +307,11 @@ class NoteRevision:
             and isinstance(self.evidence[0], dict) and self.evidence[0].get("kind") == "investigation"
             and self.evidence[0].get("receipt_sha256")
         )
-        if self.legacy_provenance or not (investigation or self.review_links is not None and self.session_id):
+        local_review = (
+            self.run_id and self.run_id.startswith("nautilus_") and len(self.evidence) == 1
+            and isinstance(self.evidence[0], dict) and self.evidence[0].get("kind") == "nautilus_daily"
+        )
+        if self.legacy_provenance or not (investigation or self.review_links is not None and (self.session_id or local_review)):
             return None
         return f"{self.revision_id}@{self.identity_hash}"
 

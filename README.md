@@ -474,6 +474,8 @@ Start `vibe-trading` for the interactive terminal. Type `/help` at the prompt to
 
 From the shell, `vibe-trading alpha list` browses the factor libraries, `vibe-trading playbook list` shows the scheduled research templates and `vibe-trading project list` shows your research projects.
 
+[NautilusTrader daily reviews](guides/nautilus-daily.md) file a Chinese post-close review in a project from read-only v2 simulation summaries. Model interpretation is opt-in.
+
 ### NIFTY 100 alpha benchmarking
 
 `nifty100` benchmarks factors on current NIFTY 100 constituents (NSE, `.NS` symbols):

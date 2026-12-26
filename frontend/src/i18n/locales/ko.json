@@ -1101,6 +1101,27 @@
     "hint": "서버가 실행 중일 때 연구가 진행되며 모델 비용이 발생할 수 있습니다."
   },
   "scheduled": {
+    "nautilus": {
+      "series": "연구 시리즈",
+      "explain": "비식별 수치에 대한 모델 해석 허용(비용 발생 가능)",
+      "saved": "연결 저장됨",
+      "strategy": "고정 전략",
+      "next": "연구일 {{day}} · 다음 실행 {{at}}",
+      "diagnostic": "과거 진단 전용 · 수동 보완",
+      "facts": "사실만",
+      "confirm": "연결 확인",
+      "preview": "연결 미리 보기",
+      "day": "UTC 연구일",
+      "backfill": "보완",
+      "supplement": "해석 추가",
+      "missing": "누락된 날짜 찾기",
+      "none": "누락된 날짜 없음",
+      "review": "저장된 검토",
+      "gap": "데이터 누락",
+      "waiting": "요약 대기 중",
+      "failed": "저장 실패",
+      "title": "NautilusTrader 일일 검토"
+    },
     "pauseHint": "진행 중인 조사와 전송은 계속됩니다.",
     "schedulerPaused": "일시 중지됨. 재개하면 시간이 지난 작업이 시작될 수 있습니다.",
     "resumeResearch": "조사 재개",

@@ -1101,6 +1101,27 @@
     "hint": "調査にはサーバーの稼働が必要で、モデル使用料が発生する場合があります。"
   },
   "scheduled": {
+    "nautilus": {
+      "series": "研究系列",
+      "explain": "匿名化した数値のモデル解釈を許可（有料の場合あり）",
+      "saved": "連携を保存しました",
+      "strategy": "固定した戦略",
+      "next": "研究日 {{day}} · 次回 {{at}}",
+      "diagnostic": "過去の診断専用 · 手動補完",
+      "facts": "事実のみ",
+      "confirm": "連携を確定",
+      "preview": "連携を確認",
+      "day": "UTC 研究日",
+      "backfill": "補完",
+      "supplement": "解釈を追加",
+      "missing": "未実行日を検索",
+      "none": "未実行日なし",
+      "review": "保存済みレビュー",
+      "gap": "データ欠落",
+      "waiting": "要約待ち",
+      "failed": "保存失敗",
+      "title": "NautilusTrader 日次レビュー"
+    },
     "pauseHint": "進行中の調査と配信は続行されます。",
     "schedulerPaused": "一時停止中。再開時に期限を過ぎたタスクが始まる場合があります。",
     "resumeResearch": "定期調査を再開",

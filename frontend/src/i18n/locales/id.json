@@ -1107,6 +1107,27 @@
     "hint": "Riset berjalan saat server aktif dan dapat menimbulkan biaya model."
   },
   "scheduled": {
+    "nautilus": {
+      "series": "Seri riset",
+      "explain": "Izinkan model menafsirkan angka anonim (mungkin berbayar)",
+      "saved": "Tautan disimpan",
+      "strategy": "Strategi tetap",
+      "next": "Hari riset {{day}} · Jadwal berikutnya {{at}}",
+      "diagnostic": "Khusus diagnostik historis · Lengkapi manual",
+      "facts": "Hanya fakta",
+      "confirm": "Konfirmasi tautan",
+      "preview": "Pratinjau tautan",
+      "day": "Hari riset UTC",
+      "backfill": "Lengkapi",
+      "supplement": "Tambahkan interpretasi",
+      "missing": "Cari hari yang terlewat",
+      "none": "Tidak ada hari terlewat",
+      "review": "Tinjauan tersimpan",
+      "gap": "Data tidak lengkap",
+      "waiting": "Menunggu ringkasan",
+      "failed": "Gagal menyimpan",
+      "title": "Tinjauan harian NautilusTrader"
+    },
     "pauseHint": "Riset dan pengiriman yang sedang berjalan akan berlanjut.",
     "schedulerPaused": "Dijeda. Tugas yang terlambat dapat dimulai saat dilanjutkan.",
     "resumeResearch": "Lanjutkan riset",

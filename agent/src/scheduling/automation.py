@@ -221,7 +221,7 @@ def change_research(store, key, action, *, expected_revision=None):
         not job or job.id != key
         or not is_safe_job_id(key)
         or job.source_type == "system"
-        or job.executor_kind != "prompt"
+        or (job.executor_kind != "prompt" and job.internal_callable != "nautilus.daily")
         or action not in ("pause", "resume", "retry")
     ):
         raise ValueError("invalid_action")
@@ -233,6 +233,15 @@ def change_research(store, key, action, *, expected_revision=None):
     ):
         raise ValueError("inactive_or_busy")
     now = int(_now() * 1000)
+    if job.internal_callable == "nautilus.daily":
+        if job.config["binding"]["mode"] == "diagnostic" or action == "retry":
+            raise ValueError("Use the explicit research date for backfill")
+        if job.paused != (action == "pause"):
+            pauses = job.config.setdefault("pauses", [])
+            if job.paused:
+                pauses[-1][1] = now
+            else:
+                pauses.append([now, None])
     job.paused = action == "pause"
     if not job.paused:
         job.status = JobStatus.PENDING
