@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from datetime import date, datetime, timezone, time, timedelta
@@ -13,8 +14,13 @@ from typing import Any
 
 Record = dict[str, Any]
 DAY = timedelta(days=1)
+EXPORT_CUTOFF = timedelta(minutes=45)
+READ_CUTOFF = EXPORT_CUTOFF + timedelta(minutes=1)
+RETRY_INTERVAL = timedelta(minutes=5)
+REVIEW_MINUTE = 15
 MINUTE = 60_000_000_000
 DIAGNOSTIC = "历史诊断模拟，盘口与交易规则含诊断假设，成交价格待核实。"
+LEGACY = "原始诊断未封存产物哈希，无法验证历史文件是否被改动。"
 BALANCE = ("account", "reserve", "withdrawn", "floating", "wealth")
 COUNTS = ("signals", "submitted", "fills", "closed")
 AMOUNTS = (
@@ -52,7 +58,7 @@ def require(condition: object, message: str) -> None:
         raise Invalid(message)
 
 
-def digest(data: Record) -> str:
+def digest(data: Mapping[str, Any]) -> str:
     """Hash a canonical JSON object."""
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
@@ -76,7 +82,10 @@ def start(day: date) -> datetime:
 
 def number(value: Decimal) -> str:
     """Format exact balances without exponents or insignificant zeros."""
-    return format(value.normalize(), "f") if value else "0"
+    if not value:
+        return "0"
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def reconcile(data: Record) -> None:
@@ -155,7 +164,12 @@ REASONS = (
     "更正覆盖范围",
     "更正来源",
 )
+PROVENANCE = ("run_id", "engine_version", "freeze_id")
+GAP_FIELDS = {"gap_start", "gap_end", "affected"}
+VALUATION = ["minute_count", "opening", "closing", "wealth_delta", "difference"]
+ALL_IMPACTS = list(COUNTS + AMOUNTS) + ["win_rate", "opening", "closing"]
 GAPS = (
+    "原始产物与封存记录不符",
     "研究未成功结束",
     "冻结记录不一致",
     "事件覆盖不完整",
@@ -224,7 +238,11 @@ def validate_binding(binding: Record, series: str) -> None:
 
 def validate(data: Record, binding: Record, day: date, revision: int) -> None:
     """Check the closed schema and exact financial identities before publication or filing."""
-    require(set(data) == FIELDS, "摘要字段缺失或包含未授权字段")
+    gap = data.get("status") == "gap"
+    require(
+        set(data) == (FIELDS | GAP_FIELDS if gap else FIELDS),
+        "摘要字段缺失或包含未授权字段",
+    )
     require(
         type(data["schema_version"]) is int and data["schema_version"] == 1,
         "未知摘要版本",
@@ -262,12 +280,33 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
     except (ValueError, TypeError):
         raise Invalid("发布时间或时区无效") from None
     require(
-        data["warnings"] == ([DIAGNOSTIC] if binding["mode"] == "diagnostic" else []),
+        (
+            data["warnings"] in ([DIAGNOSTIC], [DIAGNOSTIC, LEGACY])
+            if binding["mode"] == "diagnostic"
+            else data["warnings"] == []
+        ),
         "诊断警告不符",
     )
-    if data["status"] == "gap":
+    if not gap or any(data[k] is not None for k in PROVENANCE):
         require(
-            all(data[k] is None for k in METRICS)
+            _matches(data["run_id"], r"run-[a-f0-9]{32}")
+            and _matches(data["engine_version"], r"2\.[0-9.]{1,16}(?:rc[0-9]+)?")
+            and _matches(data["freeze_id"], r"[a-f0-9]{64}"),
+            "运行、引擎或冻结标识无效",
+        )
+    if gap:
+        for field in ("gap_start", "gap_end"):
+            require(
+                _matches(
+                    data[field], r"[0-9-]{10}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+00:00"
+                )
+                and data["period_start"] <= data[field] <= data["period_end"],
+                "缺口时间无效",
+            )
+        require(
+            data["gap_start"] <= data["gap_end"]
+            and data["affected"] in (VALUATION, ALL_IMPACTS)
+            and all(data[k] is None for k in METRICS if k not in PROVENANCE)
             and isinstance(data["gaps"], list)
             and len(data["gaps"]) == 1
             and data["gaps"][0] in GAPS,
@@ -279,12 +318,6 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
     require(
         type(data["minute_count"]) is int and data["minute_count"] == 1440,
         "分钟覆盖不足",
-    )
-    require(
-        _matches(data["run_id"], r"run-[a-f0-9]{32}")
-        and _matches(data["engine_version"], r"2\.[0-9.]{1,16}(?:rc[0-9]+)?")
-        and _matches(data["freeze_id"], r"[a-f0-9]{64}"),
-        "运行、引擎或冻结标识无效",
     )
     for key in COUNTS:
         require(

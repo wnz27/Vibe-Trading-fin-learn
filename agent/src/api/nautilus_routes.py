@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.api.security import require_settings_write_auth
 from src.nautilus_daily.contract import Invalid, Record
-from src.nautilus_daily.service import TASK, enable, missed_days, preview, replay_day
+from src.nautilus_daily.service import enable, missed_days, preview, replay_day
 from src.scheduled_research.store import DuplicateJobError, default_store
 
 
@@ -56,7 +56,7 @@ def register(app: FastAPI, auth: Callable[..., Any]) -> None:
     @app.get("/scheduled-runs/{job_id}/nautilus", dependencies=[Depends(auth)])
     def missing(job_id: str) -> list[str]:
         job = default_store().get(job_id)
-        if not job or job.internal_callable != TASK:
+        if not job or not job.is_nautilus_review:
             raise HTTPException(404)
         return missed_days(job)
 

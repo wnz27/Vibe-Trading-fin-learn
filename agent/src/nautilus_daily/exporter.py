@@ -7,14 +7,18 @@ import json
 import os
 import tempfile
 from collections import Counter, defaultdict
-from datetime import date, datetime, timezone, timedelta
+from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 from pathlib import Path
 
 from .contract import (
+    ALL_IMPACTS,
+    EXPORT_CUTOFF,
+    VALUATION,
     BALANCE,
     DAY,
     DIAGNOSTIC,
+    LEGACY,
     MINUTE,
     METRICS,
     Invalid,
@@ -52,6 +56,28 @@ def _commit(file: Path, data: Record) -> None:
             os.unlink(tmp.name)
 
 
+class _MinuteGap(Invalid):
+    def __init__(self, message: str, first: int, last: int):
+        super().__init__(message)
+        self.first = datetime.fromtimestamp(first // 10**9, timezone.utc).isoformat()
+        self.last = datetime.fromtimestamp(last // 10**9, timezone.utc).isoformat()
+
+
+def _verify_artifacts(run: Path, path_id: str, info: Record) -> None:
+    # Early diagnostic archives predate the v2 artifact manifest.
+    if "artifacts" not in info and info["diagnostic"]:
+        return
+    for name in ("events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"):
+        key = f"{path_id}/{name}"
+        with (run / key).open("rb") as file:
+            actual = hashlib.file_digest(file, "sha256").hexdigest()
+        require(
+            isinstance(info.get("artifacts"), dict)
+            and info["artifacts"].get(key) == actual,
+            "原始产物与封存记录不符",
+        )
+
+
 def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     info = json.loads((run / "run.json").read_bytes())
     raw = (run / "freeze.json").read_bytes()
@@ -81,6 +107,7 @@ def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     ]
     symbol, capital = plan["symbol"], str(plan["capital"])
     require(path_id == f"{symbol}-{capital}-{plan['path']}", "路径与冻结计划不符")
+    _verify_artifacts(run, path_id, info)
     version = digest(
         dict(
             plan=plan,
@@ -139,22 +166,27 @@ def _balances(
                 continue
             if ts > end:
                 break
-            require(ts == expected, "分钟点缺失、重复或乱序")
+            if ts != expected:
+                first, last = (expected, ts - MINUTE) if ts > expected else (ts, ts)
+                raise _MinuteGap("分钟点缺失、重复或乱序", first, max(first, last))
             expected += MINUTE
             values = [Decimal(row[key]) for key in BALANCE]
-            require(
-                all(x.is_finite() for x in values) and sum(values[:3]) == values[4],
-                "分钟财富不平",
-            )
+            if not all(x.is_finite() for x in values) or sum(values[:3]) != values[4]:
+                raise _MinuteGap("分钟财富不平", ts, ts)
             state = dict(zip(BALANCE, map(number, values)))
             if ts == begin:
                 opening = state
-    require(opening is not None and expected == end + MINUTE, "缺少期初或完整分钟账本")
+    if expected <= end:
+        raise _MinuteGap("缺少期初或完整分钟账本", expected, end)
     assert opening is not None
     return opening, state
 
 
-def _activity(folder: Path, begin: int, end: int) -> Record:
+def _activity(
+    folder: Path, begin: int, end: int, warmup: int, expected: Counter[str]
+) -> Record:
+    observed: Counter[str] = Counter()
+    remaining = 0
     totals = dict.fromkeys(
         ("gross", "maker", "taker", "funding", "topup", "withdrawn"), Decimal(0)
     )
@@ -167,10 +199,15 @@ def _activity(folder: Path, begin: int, end: int) -> Record:
             event = json.loads(line)
             ts = event["ts"]
             if ts > end:
+                # The audit covers the entire archive. Count opaque trailing records
+                # for completeness without interpreting future trades or P&L.
+                remaining = 1 + sum(1 for _ in file)
                 break
             require(event["sequence"] == seq and ts >= previous, "事件缺失或乱序")
             previous = ts
             kind = event["kind"]
+            if ts > warmup:
+                observed[kind] += 1
             if ts > begin:
                 first = seq if first is None else first
                 last = seq
@@ -202,6 +239,10 @@ def _activity(folder: Path, begin: int, end: int) -> Record:
                     if ts > begin:
                         closed += 1
                         wins += pnl > 0
+    require(
+        observed <= expected and observed.total() + remaining == expected.total(),
+        "事件覆盖不完整",
+    )
     return dict(
         signals=counts["signal"],
         submitted=counts["submit"],
@@ -213,9 +254,14 @@ def _activity(folder: Path, begin: int, end: int) -> Record:
     )
 
 
-def _summary(binding: Record, day: date, run: Path) -> Record:
+def _summary(binding: Record, day: date, run: Path, provenance: Record) -> Record:
     info, spec, parts = _source(run, binding["path_id"])
     require(all(binding[k] == v for k, v in spec.items()), "来源或冻结策略不符")
+    provenance.update(
+        run_id=info["run_id"], engine_version=info["engine"], freeze_id=info["freeze"]
+    )
+    if info["diagnostic"] and "artifacts" not in info:
+        provenance["warnings"].append(LEGACY)
     begin = int(start(day).timestamp()) * 10**9
     end = begin + 1440 * MINUTE
     require(info["warmup"] <= begin and info["end"] >= end, "研究区间未覆盖目标日")
@@ -230,23 +276,13 @@ def _summary(binding: Record, day: date, run: Path) -> Record:
     for section in audits.values():
         require(Decimal(section["difference"]) == 0, "原始审计对账不平")
         expected.update(section["counts"])
-    observed: Counter[str] = Counter()
-    with (folder / "events.jsonl").open(encoding="utf-8") as trace:
-        for i, line in enumerate(trace):
-            event = json.loads(line)
-            require(event["sequence"] == i, "事件缺失或乱序")
-            if info["warmup"] < event["ts"] <= info["end"]:
-                observed[event["kind"]] += 1
-    require(observed == expected, "事件覆盖不完整")
     opening, closing = _balances(
         folder, begin, end, Decimal(spec["capital"]), parts, info["warmup"]
     )
-    flows = _activity(folder, begin, end)
+    flows = _activity(folder, begin, end, info["warmup"], expected)
     delta = Decimal(closing["wealth"]) - Decimal(opening["wealth"])
     return dict(
-        run_id=info["run_id"],
-        engine_version=info["engine"],
-        freeze_id=info["freeze"],
+        **provenance,
         minute_count=1440,
         opening=opening,
         closing=closing,
@@ -275,11 +311,6 @@ def _seal(run: Path, binding: Record, day: date, validation: Path) -> Record:
         and all(info[k] == proof[k] for k in ("engine", "sources", "lock")),
         "正式校验未通过",
     )
-    folder = run / spec["path_id"]
-    hashes = {}
-    for name in ("events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"):
-        with (folder / name).open("rb") as file:
-            hashes[name] = hashlib.file_digest(file, "sha256").hexdigest()
     return dict(
         binding=binding,
         day=day.isoformat(),
@@ -288,7 +319,7 @@ def _seal(run: Path, binding: Record, day: date, validation: Path) -> Record:
         freeze=info["freeze"],
         warmup=info["warmup"],
         end=info["end"],
-        artifacts=hashes,
+        artifacts=info["artifacts"],
     )
 
 
@@ -368,13 +399,14 @@ def publish(
         "诊断须指定运行，日常须使用结束登记",
     )
     summary: Record
+    provenance: Record = {"warnings": [DIAGNOSTIC] if diagnostic else []}
     try:
         if registry is not None:
             run = _registered(binding, day, registry, run_id)
         assert run is not None
         with localcontext() as ctx:
             ctx.prec = 96
-            summary = _summary(binding, day, run)
+            summary = _summary(binding, day, run, provenance)
             reconcile(summary)
     except (
         OSError,
@@ -385,7 +417,7 @@ def publish(
         KeyError,
         csv.Error,
     ) as exc:
-        if not diagnostic and now < start(day + DAY) + timedelta(minutes=45):
+        if not diagnostic and now < start(day + DAY) + EXPORT_CUTOFF:
             return None
         message = (
             str(exc)
@@ -393,7 +425,20 @@ def publish(
             else "来源文件缺失或损坏"
         )
         summary = {key: None for key in METRICS}
-        summary.update(status="gap", gaps=[message])
+        summary.update(
+            **provenance,
+            status="gap",
+            gaps=[message],
+            gap_start=(
+                exc.first if isinstance(exc, _MinuteGap) else start(day).isoformat()
+            ),
+            gap_end=(
+                exc.last
+                if isinstance(exc, _MinuteGap)
+                else start(day + DAY).isoformat()
+            ),
+            affected=VALUATION if isinstance(exc, _MinuteGap) else ALL_IMPACTS,
+        )
     data = dict(
         binding,
         **summary,
@@ -402,7 +447,6 @@ def publish(
         period_start=start(day).isoformat(),
         period_end=start(day + DAY).isoformat(),
         published_at=now.isoformat(),
-        warnings=[DIAGNOSTIC] if diagnostic else [],
     )
     folder = directory / day.isoformat()
     previous = max(

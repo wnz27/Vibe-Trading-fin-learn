@@ -9,12 +9,19 @@ from src.config.accessor import get_env_value
 from src.config.paths import get_runtime_root
 from src.projects.files import locked, write_atomic
 from src.projects.shared import get_store
-from src.scheduled_research.models import JobStatus, ScheduledResearchJob
+from src.scheduled_research.models import (
+    NAUTILUS_DAILY,
+    JobStatus,
+    ScheduledResearchJob,
+)
 from src.scheduled_research.store import default_store
 
 from . import report
 from .contract import (
     DAY,
+    READ_CUTOFF,
+    RETRY_INTERVAL,
+    REVIEW_MINUTE,
     Invalid,
     Record,
     digest,
@@ -25,7 +32,10 @@ from .contract import (
     start,
 )
 
-TASK = "nautilus.daily"
+
+def _next_review(now: datetime) -> datetime:
+    due = start(now.date()) + timedelta(minutes=REVIEW_MINUTE)
+    return due if due > now else due + DAY
 
 
 def _root() -> Path:
@@ -61,16 +71,19 @@ def preview(
     root = _root()
     binding = read_binding(root, series)
     now = now or datetime.now(timezone.utc)
-    due = start(now.date()) + timedelta(minutes=15)
-    if due <= now:
-        due += DAY
+    due = _next_review(now)
     diagnostic = binding["mode"] == "diagnostic"
     for existing in default_store().load().values():
-        if existing.project_id == project_id and existing.internal_callable == TASK:
+        if existing.project_id == project_id and existing.is_nautilus_review:
             require(
                 existing.config["binding"]["mode"] == binding["mode"],
                 "请用隔离项目进行历史诊断",
             )
+    # Deleting an automation leaves the project's archived evidence in place.
+    for note in get_store().list_notes(project_id):
+        for evidence in note.evidence:
+            if evidence.get("kind") == "nautilus_daily":
+                require(evidence["mode"] == binding["mode"], "请用隔离项目进行历史诊断")
     if not diagnostic:
         from src.scheduled_research.service import scheduler_status
 
@@ -98,8 +111,8 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
         prompt=plan["binding"]["path_id"],
         project_id=pid,
         executor_kind="internal",
-        internal_callable=TASK,
-        schedule="15 0 * * *",
+        internal_callable=NAUTILUS_DAILY,
+        schedule=f"{REVIEW_MINUTE} 0 * * *",
         timezone="UTC",
         paused=target is None,
         created_at=_ms(now),
@@ -119,8 +132,9 @@ def _check(job: ScheduledResearchJob) -> None:
     current = default_store().get(job.id)
     require(
         current
-        and current.internal_callable == TASK
+        and current.is_nautilus_review
         and current.config == job.config
+        and job.id == f'nautilus_{job.project_id}_{job.config["binding"]["series_id"]}'
         and current.project_id == job.project_id == job.config["project_id"]
         and current.created_at == job.created_at
         and (not current.paused or job.config["binding"]["mode"] == "diagnostic")
@@ -138,7 +152,7 @@ def _directory(job: ScheduledResearchJob) -> Path:
     return get_runtime_root() / "scheduled_research" / "nautilus" / job.id
 
 
-def _file(job: ScheduledResearchJob, entry: Record) -> str:
+def _file(job: ScheduledResearchJob, entry: report.ReviewEntry) -> str:
     store = get_store()
     pid = job.config["project_id"]
     day = entry["research_date"]
@@ -149,6 +163,7 @@ def _file(job: ScheduledResearchJob, entry: Record) -> str:
     run_id = "nautilus_" + digest(entry)
     evidence = dict(
         kind="nautilus_daily",
+        mode=binding["mode"],
         job=job.id,
         summary=entry["summary"],
         fingerprint=entry["fingerprint"],
@@ -161,7 +176,7 @@ def _file(job: ScheduledResearchJob, entry: Record) -> str:
         note, _ = store.save_note(
             content=text,
             project_id=pid,
-            data_as_of=day,
+            data_as_of=(entry["summary"] or {}).get("data_as_of") or "未知",
             review_links=[],
             run_id=run_id,
             note_id=note_id,
@@ -186,7 +201,12 @@ def _file(job: ScheduledResearchJob, entry: Record) -> str:
 
 
 def _review(
-    job: ScheduledResearchJob, day: date, now: datetime, manual: bool, supplement: bool
+    job: ScheduledResearchJob,
+    day: date,
+    now: datetime,
+    manual: bool,
+    supplement: bool,
+    receipt: Record,
 ) -> Record:
     _check(job)
     binding = job.config["binding"]
@@ -198,13 +218,14 @@ def _review(
     )
     history = state["history"]
     last = history[-1] if history else {}
-    entry: Record = state.get("pending", {})
+    entry: report.ReviewEntry | None = state.get("pending")
     require(state.setdefault("binding", binding) == binding, "序列历史绑定已变化")
     if entry and entry["reason"] == "补充解释" and entry["outcome"] == "facts":
         state.pop("pending")
         write_atomic(path, json.dumps(state))
         return dict(last, error=entry["error"])
-    if not entry:
+    fresh = entry is None
+    if entry is None:
         error = ""
         if supplement:
             require(
@@ -233,7 +254,7 @@ def _review(
                 )
                 state["known"] = {str(k): v for k, v in known.items()}
             except FileNotFoundError:
-                if not manual and now < start(day + DAY) + timedelta(minutes=46):
+                if not manual and now < start(day + DAY) + READ_CUTOFF:
                     return {
                         "outcome": "waiting",
                         "research_date": str(day),
@@ -256,7 +277,9 @@ def _review(
         if not supplement and fp == last.get("fingerprint"):
             write_atomic(path, json.dumps(state))
             return last
-        entry = dict(
+        entry = report.ReviewEntry(
+            project_id=job.config["project_id"],
+            generated_at="",
             job=job.id,
             research_date=str(day),
             manual=manual,
@@ -274,31 +297,37 @@ def _review(
             outcome="gap" if error else "facts",
         )
         state["pending"] = entry
-        if not error:
-            # A crash between request and receipt must never repeat a paid call.
-            entry["error"] = "模型请求结果未知，请核对原请求"
-            write_atomic(path, json.dumps(state))
-            assert summary is not None
-            choices, error = report.explain(summary, job.config["model"])
-            if supplement and error:
-                state.pop("pending")
-                write_atomic(path, json.dumps(state))
-                return dict(last, error=error)
-            entry.update(
-                choices=choices, error=error, outcome="facts" if error else "review"
-            )
+    receipt.update(
+        input_revision=(entry["summary"] or {}).get("revision"),
+        fingerprint=entry["fingerprint"],
+    )
     if entry["summary"]:
         require(
             fingerprint(entry["summary"]) == entry["fingerprint"], "归档证据指纹不符"
         )
-    entry.setdefault("generated_at", datetime.now(timezone.utc).isoformat())
+    if fresh and not entry["error"]:
+        summary = entry["summary"]
+        # A crash between request and receipt must never repeat a paid call.
+        entry["error"] = "模型请求结果未知，请核对原请求"
+        write_atomic(path, json.dumps(state))
+        assert summary is not None
+        choices, error = report.explain(summary, job.config["model"])
+        if supplement and error:
+            state.pop("pending")
+            write_atomic(path, json.dumps(state))
+            return dict(last, error=error)
+        entry.update(
+            choices=choices, error=error, outcome="facts" if error else "review"
+        )
+    if not entry["generated_at"]:
+        entry["generated_at"] = datetime.now(timezone.utc).isoformat()
     write_atomic(path, json.dumps(state))
     reference = _file(job, entry)
     entry["project_revision"] = reference
     history.append(entry)
     state.pop("pending")
     write_atomic(path, json.dumps(state))
-    return entry
+    return dict(entry)
 
 
 def run_review(
@@ -315,7 +344,7 @@ def run_review(
     )
     try:
         with locked(_directory(job) / ".lock"):
-            result = _review(job, day, now, manual, supplement)
+            result = _review(job, day, now, manual, supplement, receipt)
             receipt.update(
                 outcome=result["outcome"], error=result["error"], result="completed"
             )
@@ -330,6 +359,7 @@ def run_review(
                     fingerprint=result["fingerprint"],
                 )
                 job.project_note_id = note.note_id
+                job._last_project_revision = note.filed_reference
     except (ValueError, OSError, KeyError) as exc:
         receipt.update(
             result="failed",
@@ -351,7 +381,7 @@ def replay_day(job_id: str, day: date, *, supplement: bool = False) -> Record:
     now = datetime.now(timezone.utc)
     if (
         not job
-        or job.internal_callable != TASK
+        or not job.is_nautilus_review
         or job.status == JobStatus.RUNNING
         or day >= now.date()
     ):
@@ -401,9 +431,6 @@ def scheduled(job: ScheduledResearchJob, now_ms: int) -> None:
         job.run_history.pop(0)
     job.run_history.insert(0, entry)
     if entry["outcome"] == "waiting":
-        job.next_run_at = _ms(
-            min(now + timedelta(minutes=5), start(day + DAY) + timedelta(minutes=46))
-        )
+        job.next_run_at = _ms(min(now + RETRY_INTERVAL, start(day + DAY) + READ_CUTOFF))
     else:
-        due = start(now.date()) + timedelta(minutes=15)
-        job.next_run_at = _ms(due if due > now else due + DAY)
+        job.next_run_at = _ms(_next_review(now))

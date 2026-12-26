@@ -29,6 +29,8 @@ from src.scheduling.triggers import (
 )
 from src.scheduling.types import ExecutorKind, is_executor_kind
 
+NAUTILUS_DAILY = "nautilus.daily"
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -309,6 +311,11 @@ class ScheduledResearchJob:
     _last_project_revision: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # One dispatch only. The stored schedule keeps its project for the next attempt.
     project_attachment_failed: bool = field(default=False, init=False, repr=False, compare=False)
+
+    @property
+    def is_nautilus_review(self) -> bool:
+        """Whether this is the local daily review registered by the scheduler."""
+        return self.executor_kind == "internal" and self.internal_callable == NAUTILUS_DAILY
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain JSON-serializable dict.

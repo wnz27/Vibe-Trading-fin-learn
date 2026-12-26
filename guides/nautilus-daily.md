@@ -20,9 +20,9 @@ for day in 2025-04-08 2025-04-09 2025-04-10; do
 done
 ```
 
-3. 从 **Projects → Schedule review** 进入自动化，确认项目，在项目选择框下展开 **NautilusTrader 每日复盘**，填入 `btc-lab`，点 **预览绑定**。核对标的、本金、路径、策略版本、来源、用途、日界和项目。诊断绑定只允许指定日期手动补报。不要在同一项目混用日常任务与历史诊断。
+3. 从 **Projects → Schedule review** 进入自动化，确认项目，在项目选择框下展开 **NautilusTrader 每日复盘**，填入 `btc-lab`，点 **预览绑定**。核对标的、本金、路径、策略版本、来源、用途、日界和项目。诊断绑定只允许指定日期手动补报。删除任务后仍会检查项目中的已有笔记，历史诊断与日常模拟须使用不同项目。
 4. 默认只生成事实版。要自动解释，请勾选授权并核对预览显示的模型。支持已配置的 OpenAI 兼容、Anthropic 和 DeepSeek 对话模型。请求可能计费。模型只接收核验后的汇总数字和可选解释，不能调用工具。更换模型或端点后须重新确认绑定。点击 **确认绑定** 即可，不用提交普通提示词表单。
-5. 在新任务中依次选择三个 UTC 研究日，点 **补报**。从 **Run history → Filed review** 打开原版，或在 **Reports → Filed review → Full Report** 导出 Markdown。示例三日净变动应为 2359.33331749、2781.40939485、0 USDT。第一天的浮盈已计入当日总财富。诊断中的模拟盘口无法证实真实成交价格。
+5. 在新任务中依次选择三个 UTC 研究日，点 **补报**。从 **Run history → Filed review** 打开原版，或在 **Reports → Filed review → Full Report** 导出 Markdown。示例三日净变动应为 2359.33331749、2781.40939485、0 USDT。第一天的浮盈已计入当日总财富。诊断中的模拟盘口无法证实真实成交价格。早期历史诊断没有原始产物哈希，报告会标明这一限制。
 
 ## 配置日更
 
@@ -33,7 +33,7 @@ python -m src.nautilus_daily bind --root "$PUB" --series btc-daily \
   --source perp --run "$FORMAL_RUN" --path BTCUSDT-50000-adaptive
 ```
 
-在上游研究任务的退出钩子执行登记。用任务原计划固定的研究日 `DAY`，实际退出码 `EXIT_CODE`，本次输出 `RUN`，原始校验文件 `VALIDATION`。只在进程退出后登记。登记不会发起研究或消耗样本外次数。
+在上游研究任务的退出钩子执行登记。用任务原计划固定的研究日 `DAY`，实际退出码 `EXIT_CODE`，本次输出 `RUN`，原始校验文件 `VALIDATION`。只在进程退出后登记。正式运行的 `run.json.artifacts` 须含所选路径的事件、分钟账本、审计指标和终态快照哈希。登记与导出均核对这些原始哈希。登记不会发起研究或消耗样本外次数。
 
 ```bash
 python -m src.nautilus_daily register --root "$PUB" --registry "$REG" \

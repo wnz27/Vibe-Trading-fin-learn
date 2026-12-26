@@ -4,8 +4,31 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal, localcontext
+from typing import NotRequired, TypedDict
 
-from .contract import BALANCE, Record, digest, number, require
+from .contract import BALANCE, DIAGNOSTIC, VALUATION, Record, digest, number, require
+
+
+MODEL_TIMEOUT_SECONDS = 45
+
+
+class ReviewEntry(TypedDict):
+    """Local filing payload persisted before saving a project note."""
+
+    project_id: str
+    job: str
+    research_date: str
+    manual: bool
+    checked_at: str
+    generated_at: str
+    summary: Record | None
+    previous: str | None
+    fingerprint: str
+    choices: list[str]
+    error: str
+    reason: str
+    outcome: str
+    project_revision: NotRequired[str]
 
 
 def authorized_model() -> tuple[str, Callable[[Record], str]]:
@@ -16,7 +39,7 @@ def authorized_model() -> tuple[str, Callable[[Record], str]]:
     require(
         config.model
         and config.backend in ("openai_compatible", "anthropic", "deepseek")
-        and (config.api_key or config.auth_token),
+        and (config.api_key or (config.backend == "anthropic" and config.auth_token)),
         "请先配置可用的对话模型或选择仅事实版",
     )
     pin = f"{config.provider}/{config.model} · {digest({'url': config.base_url})[:12]}"
@@ -27,7 +50,7 @@ def authorized_model() -> tuple[str, Callable[[Record], str]]:
         from src.providers.chat import ChatLLM
 
         options = config.options.model_copy(
-            update={"max_retries": 0, "timeout_seconds": 45}
+            update={"max_retries": 0, "timeout_seconds": MODEL_TIMEOUT_SECONDS}
         )
         client = ChatLLM(
             policy=ToolPolicy.from_config(get_env_config()),
@@ -42,8 +65,10 @@ def authorized_model() -> tuple[str, Callable[[Record], str]]:
                         + json.dumps(facts, ensure_ascii=False),
                     }
                 ],
-                timeout=45,
+                timeout=MODEL_TIMEOUT_SECONDS,
             )
+            if reply.has_tool_calls or reply.content_filter_triggered:
+                return ""
             return reply.content or ""
         finally:
             client.close()
@@ -60,31 +85,31 @@ def _options(data: Record) -> dict[str, tuple[str, str]]:
     result = {
         "execution": (
             (
-                "fills 为零，仍需用浮盈变化和实际入账资金费核对总财富。"
+                "成交为零（`fills`），持仓估值和资金费仍会影响总财富。"
                 if not data["fills"]
-                else "fills 统计逐笔成交，不能用 submitted 推断成交笔数或成交价格是否可得。"
+                else f'提交 {data["submitted"]} 笔（`submitted`），逐笔成交 {data["fills"]} 次（`fills`）。一次提交可分多笔成交。'
             ),
             "用事件序号核实每笔成交与当时盘口，未核实时不推断真实成交。",
         )
     }
     if floating:
         result["floating"] = (
-            f"closing.floating − opening.floating 为 {number(floating)}，期初浮盈已计入昨日财富，计算今日净变动时须从期末浮盈中扣除。",
+            f"浮盈变化为 {number(floating)} USDT（`closing.floating − opening.floating`）。期初浮盈已计入期初财富，不能重复计入今日收益。",
             "核对两端标记价，摘要无法证明盘中估值轨迹。",
         )
     if Decimal(data["funding"]):
         result["funding"] = (
-            "funding 为正代表实际收取，为负代表支付，费率更新本身不改变财富。",
+            f'当日实际{"收取" if Decimal(data["funding"]) > 0 else "支付"}资金费 {data["funding"].lstrip("-")} USDT（`funding`）。费率更新本身不改变财富。',
             "对照结算事件确认入账时间和方向，摘要未列各次费率。",
         )
     if Decimal(data["maker"]) or Decimal(data["taker"]):
         result["fees"] = (
-            "maker 与 taker 从当日毛变动中扣除，平仓毛利不能代替净变动。",
+            f'当日扣除 Maker 费用 {data["maker"]} 和 Taker 费用 {data["taker"]} USDT（`maker`、`taker`）。平仓毛利尚未扣除这些费用。',
             "按成交角色复核费率，汇总费用无法确定各笔成本。",
         )
     if Decimal(data["topup"]) or Decimal(data["withdrawn"]):
         result["transfers"] = (
-            "topup 与 withdrawn 在三项余额间移动，不计入策略损益。",
+            f'补份 {data["topup"]} 和提现 {data["withdrawn"]} USDT（`topup`、`withdrawn`）只改变余额分布，不计入策略损益。',
             "对照划转前后余额，摘要无法确认每笔处理时延。",
         )
     return result
@@ -133,7 +158,7 @@ def explain(data: Record, pin: str) -> tuple[list[str], str]:
     return [], "模型输出未通过证据核验"
 
 
-def render(binding: Record, entry: Record) -> str:
+def render(binding: Record, entry: ReviewEntry) -> str:
     """Produce the exact Markdown saved by Projects and exported by Reports."""
     data = entry["summary"] or {}
     mode = (
@@ -151,16 +176,24 @@ def render(binding: Record, entry: Record) -> str:
         "## 数据质量",
     ]
     if binding["mode"] == "diagnostic":
-        from .contract import DIAGNOSTIC
-
-        lines.append(DIAGNOSTIC)
+        lines.extend(data.get("warnings", [DIAGNOSTIC]))
     if entry.get("previous"):
-        lines.append(f'前版 `{entry["previous"]}` · {entry["reason"]}')
+        lines.append(
+            f'[前版 `{entry["previous"]}`](/projects/{entry["project_id"]}?note={entry["previous"]}) · {entry["reason"]}'
+        )
     if entry["outcome"] == "gap":
+        interval = (
+            f'{data["gap_start"]} 至 {data["gap_end"]}' if data else f"{day} UTC 全日"
+        )
+        affected = (
+            "分钟覆盖、估值和盈亏归因"
+            if data.get("affected") == VALUATION
+            else "活动、估值、胜率及盈亏归因"
+        )
         lines.extend(
             [
                 f'缺口 · {entry["error"]}。最后检查 {entry["checked_at"]}。',
-                f"{day} UTC 全日活动、估值、胜率及盈亏归因均无法核实。",
+                f"影响区间 {interval}。{affected}无法核实。",
                 f"核对来源结束登记、发布目录与读取权限，修复后在 Automations 选择 {day} 补报。",
             ]
         )
@@ -206,7 +239,11 @@ def render(binding: Record, entry: Record) -> str:
             span = data["event_range"]
             lines += [
                 f'运行 `{data["run_id"]}` · 路径 `{data["path_id"]}` · 事件 '
-                + (f"{span[0]}–{span[1]}" if span else "无"),
+                + (
+                    f"{span[0]}–{span[1]}"
+                    if span
+                    else ("未知" if data["status"] == "gap" else "无")
+                ),
                 f'引擎 {data["engine_version"]} · 冻结 `{data["freeze_id"]}`',
             ]
     return "\n".join(lines)

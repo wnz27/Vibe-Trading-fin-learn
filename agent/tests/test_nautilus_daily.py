@@ -155,10 +155,8 @@ def test_three_days_are_independent_and_midnight_belongs_to_prior_day(replay):
             data["win_rate"],
         ) == expected
         assert data["difference"] == "0"
-        assert data["mode"] == "diagnostic" and data["warnings"]
-        assert (
-            "order" not in file.read_text() and str(root.parent) not in file.read_text()
-        )
+        assert data["mode"] == "diagnostic" and "未封存" in data["warnings"][-1]
+        assert "order" not in file.read_text() and str(root.parent) not in file.read_text()
 
 
 @pytest.mark.parametrize(
@@ -183,16 +181,10 @@ def test_bad_evidence_becomes_gap_then_repair_adds_revision(replay, damage, reas
     raw = file.read_bytes()
     if damage == "minute":
         file.write_bytes(
-            gzip.compress(
-                gzip.decompress(raw).replace(
-                    b"1744070460000000000", b"1744070520000000000"
-                )
-            )
+            gzip.compress(gzip.decompress(raw).replace(b"1744070460000000000", b"1744070520000000000"))
         )
     elif damage == "balance":
-        file.write_bytes(
-            gzip.compress(gzip.decompress(raw).replace(b"2366.103", b"2366.104"))
-        )
+        file.write_bytes(gzip.compress(gzip.decompress(raw).replace(b"2366.103", b"2366.104")))
     elif damage == "trace":
         file.write_bytes(b"")
     else:
@@ -206,6 +198,10 @@ def test_bad_evidence_becomes_gap_then_repair_adds_revision(replay, damage, reas
     assert fixed.name == "2.json" and json.loads(fixed.read_bytes())["supersedes"] == 1
     assert publish(root, SERIES, FIRST, run=run) == fixed
     assert json.loads(path.read_bytes()) == gap
+
+
+def manifest_hashes(run):
+    return {f"{PATH}/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest() for p in (run / PATH).iterdir()}
 
 
 @pytest.fixture
@@ -222,6 +218,7 @@ def daily(replay):
         ),
     )
     info.update(
+        artifacts=manifest_hashes(run),
         diagnostic=False,
         status="passed",
         validation=hashlib.sha256(validation.read_bytes()).hexdigest(),
@@ -238,15 +235,11 @@ def test_completion_registration_is_required_and_frozen(daily):
     registry = run.parent / "state"
     now = datetime(2025, 4, 9, 0, 10, tzinfo=UTC)
     assert publish(root, "daily", FIRST, registry=registry, now=now) is None
-    register(
-        root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp"
-    )
+    register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
     path = publish(root, "daily", FIRST, registry=registry, now=now)
     assert json.loads(path.read_bytes())["status"] == "complete"
     second = FIRST + timedelta(days=1)
-    register(
-        root, "daily", second, registry, run, validation, exit_code=0, source="perp"
-    )
+    register(root, "daily", second, registry, run, validation, exit_code=0, source="perp")
     (run / PATH / "events.jsonl").write_text("")
     gap = publish(
         root,
@@ -255,7 +248,7 @@ def test_completion_registration_is_required_and_frozen(daily):
         registry=registry,
         now=now + timedelta(days=1, minutes=35),
     )
-    assert "登记" in json.loads(gap.read_bytes())["gaps"][0]
+    assert "产物" in json.loads(gap.read_bytes())["gaps"][0]
 
 
 @pytest.mark.parametrize(
@@ -310,9 +303,7 @@ def project(replay, monkeypatch, tmp_path):
 
     monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("VIBE_NAUTILUS_ROOT", str(replay[0]))
-    monkeypatch.setattr(
-        report, "authorized_model", lambda: ("offline", lambda facts: '["execution"]')
-    )
+    monkeypatch.setattr(report, "authorized_model", lambda: ("offline", lambda facts: '["execution"]'))
     store = shared.get_store()
     yield store, store.create_project("BTC lab").project_id
     shared.reset()
@@ -335,16 +326,14 @@ def test_manual_diagnostic_is_readable_by_exact_filed_reference(project, replay)
         assert receipt == default_store().get(job.id).run_history[0]
         note, _ = store.filed_revision(receipt["project_revision"])
         assert note.project_id == pid and note.verification_status == "unverified"
-        assert note.data_as_of == day.isoformat() and "历史诊断" in note.content
+        assert note.data_as_of == f"{day+timedelta(days=1)}T00:00:00+00:00" and "历史诊断" in note.content
         assert note.session_id is None and note.evidence[0]["summary"]["revision"] == 1
         assert ["2359.33331749", "2781.40939485", "无样本"][i] in note.content
         originals[receipt["project_revision"]] = note.content
     page = catalog.catalog(source="review")
     assert len(page["items"]) == 3
     for item in page["items"]:
-        body, _, _ = catalog.export(
-            "review", item["run_id"], item["version"], "markdown"
-        )
+        body, _, _ = catalog.export("review", item["run_id"], item["version"], "markdown")
         assert body.decode() == originals[item["project_revision"]]
 
 
@@ -360,6 +349,7 @@ def test_scheduler_waits_until_after_exporter_then_files_original_day_and_recove
         resolve_scheduled_internal_callable,
     )
     from src.scheduled_research import service
+    from src.reports import catalog
 
     root, run, validation = daily
     store, pid = project
@@ -391,33 +381,38 @@ def test_scheduler_waits_until_after_exporter_then_files_original_day_and_recove
 
     assert fire(minutes=5).run_history[0]["outcome"] == "waiting"
     registry = run.parent / "state"
-    register(
-        root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp"
-    )
+    register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
     publish(root, "daily", FIRST, registry=registry, now=now + timedelta(minutes=10))
     result = fire(minutes=10).run_history[0]
     assert result["outcome"] == "review"
-    assert store.filed_revision(result["project_revision"])[0].data_as_of == str(FIRST)
+    original, _ = store.filed_revision(result["project_revision"])
+    assert original.data_as_of == "2025-04-09T00:00:00+00:00"
+    assert original.verification_status == "unverified"
+    (item,) = catalog.catalog(source="review")["items"]
+    assert item["project_revision"] == original.filed_reference
+    body, _, _ = catalog.export("review", item["run_id"], item["version"], "markdown")
+    assert body.decode() == original.content
     assert fire(days=1, minutes=35).run_history[0]["outcome"] == "waiting"
     second = fire(days=1, minutes=36)
     gap = second.run_history[0]
     assert gap["outcome"] == "gap" and "未收到" in gap["error"]
-    assert "无样本" not in store.filed_revision(gap["project_revision"])[0].content
+    missing = store.filed_revision(gap["project_revision"])[0]
+    assert missing.data_as_of == "未知" and "无样本" not in missing.content
     assert missed_days(second, now + timedelta(days=3, minutes=40)) == [
         "2025-04-10",
         "2025-04-11",
     ]
     backfill = FIRST + timedelta(days=1)
-    register(
-        root, "daily", backfill, registry, run, validation, exit_code=0, source="perp"
-    )
+    register(root, "daily", backfill, registry, run, validation, exit_code=0, source="perp")
     publish(root, "daily", backfill, registry=registry)
     fixed = replay_day(job.id, backfill)
     note, history = store.filed_revision(fixed["project_revision"])
-    assert (
-        history[0].filed_reference == gap["project_revision"]
-        and note.revision_number == 2
-    )
+    assert history[0].filed_reference == gap["project_revision"] and note.revision_number == 2
+    from src.scheduled_research.models import JobStatus
+
+    interrupted = jobs.get(job.id)
+    interrupted.status = JobStatus.RUNNING
+    assert jobs.update_current(interrupted)
     assert fire(days=4, minutes=40).run_history[0]["research_date"] == "2025-04-10"
 
 
@@ -444,21 +439,13 @@ def test_parallel_manual_requests_and_corrections_keep_original(project, replay)
     )
     corrected = replay_day(job.id, FIRST)
     note, history = store.filed_revision(corrected["project_revision"])
-    assert (
-        len(history) == 2
-        and history[0].filed_reference == ref
-        and "更正事件" in note.content
-    )
+    assert len(history) == 2 and history[0].filed_reference == ref and "更正事件" in note.content
     path.with_name("2.json").unlink()
     assert "旧修订" in replay_day(job.id, FIRST)["error"]
 
 
-@pytest.mark.parametrize(
-    "reply", ['["execution", "do not use 12345"]', '["nonexistent"]', None]
-)
-def test_model_failure_keeps_original_evidence_for_single_upgrade(
-    project, replay, monkeypatch, reply
-):
+@pytest.mark.parametrize("reply", ['["execution", "do not use 12345"]', '["nonexistent"]', None])
+def test_model_failure_keeps_original_evidence_for_single_upgrade(project, replay, monkeypatch, reply):
     from src.nautilus_daily import report
     from src.nautilus_daily.service import preview, enable, replay_day
 
@@ -485,16 +472,10 @@ def test_model_failure_keeps_original_evidence_for_single_upgrade(
     ref = replay_day(job.id, FIRST, supplement=True)["project_revision"]
     assert replay_day(job.id, FIRST, supplement=True)["project_revision"] == ref
     note, history = store.filed_revision(ref)
-    assert (
-        len(history) == 2
-        and "2359.33331749" in note.content
-        and "补充解释" in note.content
-    )
+    assert len(history) == 2 and "2359.33331749" in note.content and "补充解释" in note.content
 
 
-def test_project_archived_during_generation_keeps_result_for_local_recovery(
-    project, replay, monkeypatch
-):
+def test_project_archived_during_generation_keeps_result_for_local_recovery(project, replay, monkeypatch):
     from src.nautilus_daily import report
     from src.nautilus_daily.service import preview, enable, replay_day
 
@@ -508,17 +489,15 @@ def test_project_archived_during_generation_keeps_result_for_local_recovery(
         return '["floating"]'
 
     monkeypatch.setattr(report, "authorized_model", lambda: ("offline", archive))
-    assert replay_day(job.id, FIRST)["outcome"] == "failed" and not store.list_notes(
-        pid
-    )
+    failure = replay_day(job.id, FIRST)
+    assert failure["outcome"] == "failed" and not store.list_notes(pid)
+    assert failure["input_revision"] == 1 and len(failure["fingerprint"]) == 64
     store.update_project(pid, status="active")
     path.unlink()
     result = replay_day(job.id, FIRST)
     assert result["outcome"] == "review"
-    assert (
-        "closing.floating"
-        in store.filed_revision(result["project_revision"])[0].content
-    )
+    assert result["fingerprint"] == failure["fingerprint"]
+    assert "closing.floating" in store.filed_revision(result["project_revision"])[0].content
 
 
 def test_api_requires_exact_preview_and_supports_backfill(project, replay):
@@ -541,17 +520,12 @@ def test_api_requires_exact_preview_and_supports_backfill(project, replay):
     assert preview.status_code == 200 and not default_store().load()
     plan = preview.json()
     assert (
-        client.post(
-            "/scheduled-runs/nautilus/confirm", json=dict(plan, model="other")
-        ).status_code
-        == 422
+        client.post("/scheduled-runs/nautilus/confirm", json=dict(plan, model="other")).status_code == 422
     )
     job = client.post("/scheduled-runs/nautilus/confirm", json=plan).json()
     assert job["paused"] and job["project_id"] == pid
     publish(root, SERIES, FIRST, run=run)
-    result = client.post(
-        f"/scheduled-runs/{job['id']}/nautilus", json={"research_date": str(FIRST)}
-    )
+    result = client.post(f"/scheduled-runs/{job['id']}/nautilus", json={"research_date": str(FIRST)})
     note, _ = store.filed_revision(result.json()["project_revision"])
     assert "待核实" in note.content
 
@@ -589,9 +563,7 @@ def test_no_fills_still_reconciles_floating_funding_and_transfers(replay):
     folder = run / PATH
     trace = folder / "events.jsonl"
     rows = trace.read_text().splitlines()
-    for index, (kind, amount) in enumerate(
-        [("funding", "-2"), ("topup", "100"), ("withdraw", "-40")], 662
-    ):
+    for index, (kind, amount) in enumerate([("funding", "-2"), ("topup", "100"), ("withdraw", "-40")], 662):
         rows[index] = json.dumps(
             dict(
                 sequence=index,
@@ -610,9 +582,7 @@ def test_no_fills_still_reconciles_floating_funding_and_transfers(replay):
     raw = gzip.decompress(ledger.read_bytes()).splitlines()
     raw[-1] = f"{START+4320*MINUTE},15203.74271234,39900,40,5,55143.74271234".encode()
     ledger.write_bytes(gzip.compress(b"\n".join(raw)))
-    data = json.loads(
-        publish(root, SERIES, FIRST + timedelta(days=2), run=run).read_bytes()
-    )
+    data = json.loads(publish(root, SERIES, FIRST + timedelta(days=2), run=run).read_bytes())
     assert (
         data["fills"],
         data["funding"],
@@ -647,25 +617,16 @@ def test_correction_uses_explicit_completed_candidate_without_overwriting(daily)
 
     root, run, validation = daily
     registry = run.parent / "state"
-    register(
-        root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp"
-    )
+    register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
     first = publish(root, "daily", FIRST, registry=registry)
     other = run.parent / ("run-" + "b" * 32)
     shutil.copytree(run, other)
     info = json.loads((other / "run.json").read_bytes())
     write(other / "run.json", dict(info, run_id=other.name))
-    register(
-        root, "daily", FIRST, registry, other, validation, exit_code=0, source="perp"
-    )
-    fixed = publish(
-        root, "daily", FIRST, registry=registry, run_id=other.name, reason="更正来源"
-    )
+    register(root, "daily", FIRST, registry, other, validation, exit_code=0, source="perp")
+    fixed = publish(root, "daily", FIRST, registry=registry, run_id=other.name, reason="更正来源")
     assert json.loads(first.read_bytes())["run_id"] == run.name
-    assert (
-        json.loads(fixed.read_bytes())["run_id"] == other.name
-        and fixed.name == "2.json"
-    )
+    assert json.loads(fixed.read_bytes())["run_id"] == other.name and fixed.name == "2.json"
 
 
 def test_diagnostic_cannot_share_a_daily_project(project, daily, monkeypatch):
@@ -675,14 +636,19 @@ def test_diagnostic_cannot_share_a_daily_project(project, daily, monkeypatch):
 
     monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
     _, pid = project
-    enable(preview(pid, SERIES, explain=False))
+    from src.nautilus_daily.service import replay_day
+    from src.scheduled_research.store import default_store
+
+    job = enable(preview(pid, SERIES, explain=False))
+    with pytest.raises(Invalid, match="隔离"):
+        preview(pid, "daily", explain=False)
+    assert replay_day(job.id, FIRST)["outcome"] == "gap"
+    assert default_store().delete(job.id)
     with pytest.raises(Invalid, match="隔离"):
         preview(pid, "daily", explain=False)
 
 
-def test_failure_between_note_and_receipt_recovers_without_new_charge(
-    project, replay, monkeypatch
-):
+def test_failure_between_note_and_receipt_recovers_without_new_charge(project, replay, monkeypatch):
     import os
     from src.nautilus_daily.service import preview, enable, replay_day
     from src.nautilus_daily import report
@@ -702,9 +668,7 @@ def test_failure_between_note_and_receipt_recovers_without_new_charge(
         fault.setattr(os, "replace", interrupt)
         assert replay_day(job.id, FIRST)["outcome"] == "failed"
     (original,) = store.list_notes(pid)
-    monkeypatch.setattr(
-        report, "authorized_model", lambda: pytest.fail("must reuse the answer")
-    )
+    monkeypatch.setattr(report, "authorized_model", lambda: pytest.fail("must reuse the answer"))
     receipt = replay_day(job.id, FIRST)
     assert receipt["project_revision"] == original.filed_reference
     assert len(store.revisions(original.note_id)) == 1
@@ -734,3 +698,94 @@ def test_upstream_invalid_type_publishes_no_metrics(replay):
     write(path, data)
     gap = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
     assert gap["status"] == "gap" and gap["run_id"] is None
+
+
+@pytest.mark.parametrize("change", ["fee_role", "no_manifest"])
+def test_unverified_run_cannot_be_registered(daily, change):
+    from src.nautilus_daily.exporter import register
+    from src.nautilus_daily.contract import Invalid
+
+    root, run, validation = daily
+    if change == "fee_role":
+        trace = run / PATH / "events.jsonl"
+        trace.write_bytes(trace.read_bytes().replace(b"MAKER", b"TAKER"))
+    else:
+        info = json.loads((run / "run.json").read_bytes())
+        del info["artifacts"]
+        write(run / "run.json", info)
+    with pytest.raises(Invalid, match="产物"):
+        register(
+            root,
+            "daily",
+            FIRST,
+            run.parent / "state",
+            run,
+            validation,
+            exit_code=0,
+            source="perp",
+        )
+
+
+def test_diagnostic_honors_original_artifact_hashes(replay):
+    root, run = replay
+    info = json.loads((run / "run.json").read_bytes())
+    write(run / "run.json", dict(info, artifacts=manifest_hashes(run)))
+    trace = run / PATH / "events.jsonl"
+    trace.write_bytes(trace.read_bytes().replace(b"MAKER", b"TAKER"))
+    gap = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert gap["status"] == "gap" and "产物" in gap["gaps"][0]
+
+
+def test_gap_locates_missing_minute_in_summary_and_note(project, replay):
+    from src.nautilus_daily.service import preview, enable, replay_day
+
+    store, pid = project
+    root, run = replay
+    job = enable(preview(pid, SERIES, explain=False))
+    ledger = run / PATH / "wealth.csv.gz"
+    rows = gzip.decompress(ledger.read_bytes()).splitlines(keepends=True)
+    del rows[2:4]
+    ledger.write_bytes(gzip.compress(b"".join(rows)))
+    gap = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert gap["run_id"] == RUN and "wealth_delta" in gap["affected"]
+    assert gap["gap_start"] == "2025-04-08T00:02:00+00:00"
+    assert gap["gap_end"] == "2025-04-08T00:03:00+00:00"
+    receipt = replay_day(job.id, FIRST)
+    text = store.filed_revision(receipt["project_revision"])[0].content
+    assert gap["gap_start"] in text and gap["gap_end"] in text and "估值" in text
+
+
+def test_paused_dates_do_not_count_as_missed(project, daily, monkeypatch):
+    from src.nautilus_daily.service import preview, enable, missed_days
+    from src.scheduled_research import service
+    from src.scheduled_research.store import default_store
+    from src.scheduling import automation
+
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    _, pid = project
+    now = datetime(2025, 4, 9, 0, 10, tzinfo=UTC)
+    job = enable(preview(pid, "daily", explain=False, now=now), now=now)
+    monkeypatch.setattr(automation, "_now", lambda: now.timestamp())
+    automation.change_research(default_store(), job.id, "pause")
+    now += timedelta(days=2)
+    resumed = automation.change_research(default_store(), job.id, "resume")
+    assert missed_days(resumed, now + timedelta(minutes=10)) == ["2025-04-10"]
+
+
+def test_initial_storage_failure_keeps_input_receipt_without_calling_model(project, replay, monkeypatch):
+    from src.nautilus_daily import report
+    from src.nautilus_daily.service import preview, enable, replay_day
+
+    _, pid = project
+    root, run = replay
+    job = enable(preview(pid, SERIES, explain=True))
+    publish(root, SERIES, FIRST, run=run)
+
+    def unavailable(*args):
+        raise OSError("unavailable storage")
+
+    monkeypatch.setattr("src.nautilus_daily.service.write_atomic", unavailable)
+    monkeypatch.setattr(report, "authorized_model", lambda: pytest.fail("no request before durable evidence"))
+    receipt = replay_day(job.id, FIRST)
+    assert receipt["outcome"] == "failed" and receipt["input_revision"] == 1
+    assert len(receipt["fingerprint"]) == 64

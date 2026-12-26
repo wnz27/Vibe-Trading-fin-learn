@@ -135,7 +135,7 @@ class InternalRunSupervisor:
         """
         try:
             runnable = self.resolve(job)
-            if job.internal_callable == "nautilus.daily":
+            if job.is_nautilus_review:
                 runnable = partial(runnable, job, now_ms)
         except asyncio.CancelledError:
             raise
