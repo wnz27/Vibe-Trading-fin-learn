@@ -30,6 +30,7 @@ from src.scheduling.triggers import (
 from src.scheduling.types import ExecutorKind, is_executor_kind
 
 NAUTILUS_DAILY = "nautilus.daily"
+PREMARKET = "premarket.daily"
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +317,16 @@ class ScheduledResearchJob:
     def is_nautilus_review(self) -> bool:
         """Whether this is the local daily review registered by the scheduler."""
         return self.executor_kind == "internal" and self.internal_callable == NAUTILUS_DAILY
+
+    @property
+    def is_premarket(self) -> bool:
+        """Whether this is a local briefing from timestamped snapshots."""
+        return self.executor_kind == "internal" and self.internal_callable == PREMARKET
+
+    @property
+    def is_local_review(self) -> bool:
+        """Local reviews own their filing receipts and next check."""
+        return self.is_nautilus_review or self.is_premarket
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain JSON-serializable dict.

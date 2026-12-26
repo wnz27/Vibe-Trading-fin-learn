@@ -11,7 +11,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
 from src.api._compat import _api_host, _host_validate_path_param
@@ -402,6 +402,15 @@ class CreateRunFromPlaybookRequest(BaseModel):
     project_id: Optional[str] = None
 
 
+class PremarketRequest(BaseModel):
+    """Source files are local to the Vibe runtime, never supplied by a request."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    project_id: str
+    watchlist: list[str] = Field(default_factory=list, max_length=50)
+    include_portfolio: bool = False
+
+
 class ScheduledRunResponse(BaseModel):
     """API response for a single scheduled job."""
 
@@ -410,6 +419,7 @@ class ScheduledRunResponse(BaseModel):
     execution_result: Optional[str] = None
     run_history: list[dict[str, Any]] = Field(default_factory=list)
     nautilus: bool = False
+    premarket: bool = False
 
     id: str
     prompt: str
@@ -498,6 +508,7 @@ def _job_to_response(job: ScheduledResearchJob) -> "ScheduledRunResponse":
         **payload,
         revision=_job_revision(job),
         nautilus=job.is_nautilus_review,
+        premarket=job.is_premarket,
         last_verdict=last_verdict,
         delivery_status=delivery.get("status", "none"),
         delivery_error=delivery.get("error"),
@@ -564,7 +575,25 @@ def register_scheduled_routes(
     from src.api.automation_routes import register_automation_routes
     from src.api.nautilus_routes import register as register_nautilus
 
+    from src.api.security import require_settings_write_auth
+
     register_nautilus(app, require_auth)
+
+    @app.post(
+        "/scheduled-runs/premarket",
+        status_code=201,
+        dependencies=[Depends(require_auth), Depends(require_settings_write_auth)],
+    )
+    def schedule_premarket(request: PremarketRequest) -> ScheduledRunResponse:
+        from src.premarket.schedule import enable
+
+        try:
+            job = enable(request.project_id, request.watchlist, include_portfolio=request.include_portfolio)
+        except DuplicateJobError as exc:
+            raise HTTPException(409, "该项目已启用盘前简报") from exc
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(422, "请检查项目、自选代码及定时服务状态") from exc
+        return _job_to_response(job)
 
     register_automation_routes(app, require_auth, _get_scheduled_research_store, _job_to_response)
     # --- Routes ---
@@ -681,8 +710,8 @@ def register_scheduled_routes(
                 status_code=404, detail=f"scheduled run {job_id} not found"
             )
         guard_system_job_mutation(job.id, job.source_type)
-        if job.is_nautilus_review:
-            raise HTTPException(409, "Nautilus 绑定不可更改，请停用后重新预览")
+        if job.is_local_review:
+            raise HTTPException(409, "本地研究绑定不可更改，请删除任务后重新绑定")
         _check_revision(job, revision)
         if job.status == JobStatus.RUNNING or active_briefing(job):
             raise HTTPException(
