@@ -2,12 +2,13 @@
 
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from src.nautilus_daily.exporter import publish
 
-from .test_nautilus_daily import FIRST, PATH, daily as daily, replay as replay
+from .test_nautilus_daily import FIRST, PATH, daily as daily, project as project, replay as replay
 
 
 PRODUCER = """
@@ -30,7 +31,7 @@ sys.exit(int(code))
 @pytest.fixture
 def producer(daily):
     root, run, proof = daily
-    registry = run.parent / "registry"
+    registry = run.parent / "private" / "registry"
     runs = run.parent / "private runs"
     runs.mkdir()
     target = runs / run.name
@@ -69,15 +70,37 @@ def producer(daily):
     return invoke, root, registry, target
 
 
-def test_first_success_binds_the_new_run_and_registers_planned_utc_day(producer):
+def test_first_success_dispatches_and_files_the_planned_utc_day(producer, project, monkeypatch):
+    from src.nautilus_daily.dispatch import dispatch
+    from src.nautilus_daily.service import enable, preview, scheduled
+    from src.reports import catalog
+    from src.scheduled_research import service
+
     invoke, root, registry, target = producer
+    store, pid = project
+    due = datetime(2025, 4, 9, 0, 10, tzinfo=UTC)
+    assert dispatch(root, "btc", registry, now=due - timedelta(minutes=5), enable=True) == []
     assert invoke("--bind-path", PATH) == 0
     assert target.with_suffix(".starts").read_text() == "2025-04-08\n"
     receipt = json.loads((registry / "btc" / str(FIRST) / f"{target.name}.json").read_bytes())
     assert receipt["run"] == str(target.resolve())
     assert receipt["validation_hash"] == json.loads((target / "run.json").read_bytes())["validation"]
-    summary = json.loads(publish(root, "btc", FIRST, registry=registry).read_bytes())
+    (published,) = dispatch(root, "btc", registry, now=due)
+    summary = json.loads(published.read_bytes())
     assert summary["status"] == "complete" and summary["wealth_delta"] == "2359.33331749"
+
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    job = enable(preview(pid, "btc", explain=True, now=due), now=due)
+    scheduled(job, int((due + timedelta(minutes=5)).timestamp() * 1000))
+    result = job.run_history[0]
+    assert result["outcome"] == "review" and result["research_date"] == str(FIRST)
+    note, _ = store.filed_revision(result["project_revision"])
+    assert note.project_id == pid and note.data_as_of == "2025-04-09T00:00:00+00:00"
+    assert note.evidence[0]["summary"] == summary and note.verification_status == "unverified"
+    (item,) = catalog.catalog(source="review")["items"]
+    assert item["project_revision"] == result["project_revision"]
+    body, _, _ = catalog.export("review", item["run_id"], item["version"], "markdown")
+    assert body.decode() == note.content and "2359.33331749" in note.content
 
 
 def test_old_run_cannot_be_claimed_by_a_new_successful_exit(daily, producer):
@@ -107,9 +130,11 @@ def test_successful_day_cannot_start_a_second_supplier(producer):
     assert receipt.read_bytes() == before
 
 
-@pytest.mark.parametrize("planned", ["2025-04-09T00:10:00", "2099-04-09T00:10:00Z"])
+@pytest.mark.parametrize("planned", ["2025-04-09T00:10:00", "2099-04-09T00:10:00Z", "next_close"])
 def test_invalid_or_unclosed_day_does_not_consume_a_run(producer, planned):
     invoke, _, _, target = producer
+    if planned == "next_close":
+        planned = f"{datetime.now(UTC).date() + timedelta(days=1)}T00:10:00Z"
     with pytest.raises(SystemExit, match="2"):
         invoke("--bind-path", PATH, date=planned)
     assert not target.exists()
@@ -152,8 +177,38 @@ def test_initial_registration_checks_original_evidence_before_binding(producer, 
 
 def test_existing_series_routes_a_normal_run_without_rebinding(producer):
     invoke, root, registry, _ = producer
+    registry.mkdir(parents=True)
     file = root / "daily" / "series.json"
     original = file.read_bytes()
     assert invoke(series="daily") == 0
     assert file.read_bytes() == original
     assert json.loads(publish(root, "daily", FIRST, registry=registry).read_bytes())["status"] == "complete"
+
+
+def test_incomplete_setup_reports_all_required_options(capsys):
+    from src.nautilus_daily.upstream import main
+
+    with pytest.raises(SystemExit, match="2"):
+        main([])
+    error = capsys.readouterr().err.splitlines()[-1]
+    for name in ("root", "registry", "series", "source", "runs", "validation", "planned"):
+        assert f"--{name}" in error
+
+
+def test_explicit_command_required_and_argument_free_executable_preserves_failure(daily, tmp_path):
+    from src.nautilus_daily.upstream import main
+
+    root, run, proof = daily
+    registry = tmp_path / "registry"
+    script = tmp_path / "failed-supplier"
+    script.write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+    script.chmod(0o700)
+    options = [
+        "--root", str(root), "--registry", str(registry), "--runs", str(run.parent),
+        "--series", "daily", "--source", "perp", "--validation", str(proof),
+        "--planned", "2025-04-09T00:10:00Z",
+    ]
+    with pytest.raises(SystemExit, match="2"):
+        main([*options, "--"])
+    assert main([*options, "--", str(script)]) == 1
+    assert not list(registry.rglob("*.json"))

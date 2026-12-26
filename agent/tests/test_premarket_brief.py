@@ -282,3 +282,45 @@ def test_missing_or_linked_snapshot_stays_a_gap(tmp_path):
     another.write_text(json.dumps({"watchlist": ["OTHER.US"]}))
     link.symlink_to(another)
     assert "OTHER.US" not in str(build_brief(as_of=CUTOFF, source=link, watchlist=[]))
+
+
+def test_documented_maximum_snapshot_preserves_the_last_instrument(tmp_path, holdings):
+    symbols = [f"{600000 + i}.SH" for i in range(50)]
+    holdings["items"] = [dict(symbol=code, weight_pct="2") for code in symbols]
+    quotes = [dict(symbol=code, source="SSE", as_of=CLOSE, close="10", currency="CNY") for code in symbols]
+    source = tmp_path / "full.json"
+    data = json.dumps(dict(watchlist=symbols, holdings=holdings, quotes=quotes))
+    source.write_bytes(data.encode().ljust(256 * 1024))
+    brief = build_brief(as_of=CUTOFF, source=source, watchlist=[])
+    assert "600049.SH · 收盘 10 CNY" in brief["content"]
+    assert "600049.SH · 权重 2%" in brief["content"]
+
+
+def test_prior_cutoff_quote_and_exactly_synchronized_notice_are_not_lost_or_repeated(render):
+    previous = "2026-12-25T00:30:00Z"  # Previous weekday, 08:30 in Shanghai.
+    quote = dict(symbol=SYMBOL, as_of=previous, source="SSE", close="0.84", currency="CNY", volume_ratio="0")
+    feed = dict(
+        source="SSE",
+        as_of=CUTOFF.isoformat(),
+        items=[
+            dict(symbol=SYMBOL, title="上期已收录", published_at=previous),
+            dict(symbol=SYMBOL, title="本次同步发布", published_at=CUTOFF.isoformat()),
+        ],
+    )
+    report = render({"quotes": [None, quote], "announcements": feed}, [SYMBOL])
+    assert "0.84 CNY" in report["content"] and "均值 0 倍" in report["content"]
+    assert "上期已收录" not in report["content"] and "本次同步发布" in report["content"]
+    assert report["data_as_of"] == CUTOFF.isoformat()
+
+
+def test_empty_but_complete_holdings_differ_from_an_unavailable_snapshot(render, holdings):
+    report = render({"holdings": dict(holdings, items=[])})
+    assert "快照未列持仓" in report["content"]
+    assert not any("持仓" in reason for reason in report["gaps"])
+
+
+def test_small_spot_balance_keeps_its_original_code_and_weight(render, portfolio_context):
+    portfolio_context.update(totals={"usd": 0.75}, holdings=[dict(symbol="BTC", canonical_id="CRYPTO:BTC", weight=1)])
+    report = render({}, include_portfolio=True)
+    assert "BTC · 权重 100%" in report["content"]
+    assert "BTC.CRYPTO" not in report["content"]

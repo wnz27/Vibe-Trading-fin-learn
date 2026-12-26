@@ -100,6 +100,12 @@ def test_publication_waits_until_the_exact_utc_cutoff_on_a_local_clock(daily):
     assert read_day(root, read_binding(root, "daily"), FIRST)["status"] == "gap"
 
 
+def test_enabling_at_cutoff_runs_the_last_check_immediately(daily):
+    root, run, _ = daily
+    paths = dispatch(root, "daily", run.parent / "private", now=DUE + timedelta(minutes=35), enable=True)
+    assert paths == [root / "daily" / str(FIRST) / "1.json"]
+
+
 def test_scheduler_state_must_stay_outside_the_publication_tree(daily):
     root, run, _ = daily
     registry = run.parent / "private"
@@ -174,6 +180,17 @@ def test_command_requires_explicit_activation_then_runs_without_a_planned_env(da
     assert not (root / "pending").exists()
 
 
+@pytest.mark.parametrize("missing", ["--series", "--root", "--registry"])
+def test_command_names_the_missing_schedule_argument(tmp_path, capsys, missing):
+    from src.nautilus_daily.dispatch import main
+
+    args = {"--series": "daily", "--root": str(tmp_path / "pub"), "--registry": str(tmp_path / "state")}
+    del args[missing]
+    with pytest.raises(SystemExit) as rejected:
+        main([part for pair in args.items() for part in pair])
+    assert rejected.value.code == 2 and missing in capsys.readouterr().err.splitlines()[-1]
+
+
 def test_damaged_old_revision_does_not_block_a_ready_new_day(daily):
     from src.nautilus_daily.exporter import publish
 
@@ -185,7 +202,7 @@ def test_damaged_old_revision_does_not_block_a_ready_new_day(daily):
     tomorrow = FIRST + timedelta(days=1)
     register(root, "daily", tomorrow, registry, run, validation, source="perp", exit_code=0)
     when = DUE + timedelta(days=1)
-    with pytest.raises(Invalid, match="JSON"):
+    with pytest.raises(Invalid, match=f"{FIRST} UTC .*JSON"):
         dispatch(root, "daily", registry, now=when)
     assert read_day(root, read_binding(root, "daily"), tomorrow)["status"] == "complete"
     assert first.with_name("2.json").read_bytes() == b"{"
