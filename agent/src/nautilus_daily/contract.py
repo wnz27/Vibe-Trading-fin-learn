@@ -232,7 +232,7 @@ def validate_binding(binding: Record, series: str) -> None:
     )
     require(
         identifier(binding["path_id"]).startswith(
-            f'{binding["symbol"]}-{binding["capital"]}-'
+            f"{binding['symbol']}-{binding['capital']}-"
         ),
         "模拟路径不符",
     )
@@ -279,19 +279,24 @@ def _validate_publication(data: Record, day: date) -> None:
     require(published >= start(day + DAY), "发布时间早于日结")
 
 
-def _validate_gap(data: Record) -> None:
+def _validate_gap_times(data: Record) -> None:
     for field in ("gap_start", "gap_end"):
         require(
             _matches(
-                data[field], r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+00:00"
+                data[field],
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+00:00",
             )
             and data[field][:10] in (data["research_date"], data["period_end"][:10])
             and data["period_start"] <= data[field] <= data["period_end"],
             "缺口时间无效",
         )
+    require(data["gap_start"] <= data["gap_end"], "缺口时间无效")
+
+
+def _validate_gap(data: Record) -> None:
+    _validate_gap_times(data)
     require(
-        data["gap_start"] <= data["gap_end"]
-        and data["affected"] in (VALUATION, ALL_IMPACTS)
+        data["affected"] in (VALUATION, ALL_IMPACTS)
         and all(data[k] is None for k in METRICS if k not in PROVENANCE)
         and isinstance(data["gaps"], list)
         and len(data["gaps"]) == 1
@@ -329,7 +334,10 @@ def _validate_win_rate(data: Record) -> None:
     rate = _amount(data["win_rate"], "win_rate")
     # The publisher rounds a whole number of winning trades to 28 decimal places.
     wins = round(rate * closed)
-    require(0 <= rate <= 1 and round(Decimal(wins) / closed, WIN_RATE_PLACES) == rate, "胜率或样本无效")
+    require(
+        0 <= rate <= 1 and round(Decimal(wins) / closed, WIN_RATE_PLACES) == rate,
+        "胜率或样本无效",
+    )
 
 
 def _validate_balances(data: Record) -> None:
@@ -338,11 +346,16 @@ def _validate_balances(data: Record) -> None:
         require(isinstance(state, dict) and set(state) == set(BALANCE), "账本字段错误")
         for key in BALANCE:
             _amount(state[key], key)
+
+
+def _validate_flows(data: Record) -> None:
     for key in AMOUNTS:
         amount = _amount(data[key], key)
         if key in ("maker", "taker", "topup", "withdrawn"):
             require(amount >= 0, "费用或划转金额无效")
-        if (not data["fills"] and key in ("maker", "taker", "gross")) or data["event_range"] is None:
+        if (not data["fills"] and key in ("maker", "taker", "gross")) or data[
+            "event_range"
+        ] is None:
             require(not amount or key == "wealth_delta", "活动记录与账目不符")
 
 
@@ -391,6 +404,7 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
     )
     _validate_activity(data)
     _validate_balances(data)
+    _validate_flows(data)
     with localcontext() as ctx:
         ctx.prec = 96
         _validate_win_rate(data)
