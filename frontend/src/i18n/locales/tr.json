@@ -1067,6 +1067,14 @@
     "hint": "Araştırma için sunucu çalışmalıdır ve model ücreti oluşabilir."
   },
   "scheduled": {
+    "premarket": {
+      "title": "Yerel sabah özeti",
+      "hint": "Hafta içi Pekin saatiyle 08:30. Yerel izleme listesi için boş bırakın. Model kullanılmaz ve bildirim gönderilmez.",
+      "symbols": "İzleme kodları",
+      "portfolio": "Dosyadaki pozisyonlar yerine kayıtlı Vibe portföyünü kullan",
+      "enable": "Sabah özetini planla",
+      "saved": "Sabah özeti planlandı"
+    },
     "nautilus": {
       "series": "Araştırma serisi",
       "explain": "Modelin anonim verileri yorumlamasına izin ver (ücretli olabilir)",

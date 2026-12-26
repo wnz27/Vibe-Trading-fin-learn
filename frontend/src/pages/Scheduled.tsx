@@ -1,6 +1,7 @@
 import { ResearchObject } from "@/components/ui/ResearchObject";
 import type { Target } from "@/components/settings/NotificationPanel";
 import { NautilusRecovery, NautilusSetup } from "./NautilusDaily";
+import { PremarketSetup } from "./Premarket";
 import { TaskInbox } from "./TaskInbox";
 import { AutomationPanel, ResearchControls } from "./AutomationPanel";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -577,6 +578,7 @@ export function Scheduled() {
             )}
           </select>
           <p className={hintClass}>{t("scheduled.projectHint")}</p>
+          {projectId && !editingId && <PremarketSetup key={projectId} projectId={projectId} refresh={refresh} />}
           {projectId && !editingId && (
             <details className="space-y-2 rounded-md border p-3">
               <summary className="cursor-pointer text-sm font-medium">{t("scheduled.nautilus.title")}</summary>
@@ -947,10 +949,10 @@ export function Scheduled() {
                   {run.source_type!=="system"&&<div className="flex flex-wrap items-center gap-1.5">
                     {!active && !(run.nautilus && run.config.next_run === null) && !["expired", "cancelled"].includes(run.status) && (
                       <ResearchControls id={run.id} revision={run.revision}
-                        paused={run.paused || (run.nautilus && run.status === "failed")}
-                        failed={!run.nautilus && run.status === "failed"} refresh={refresh} />
+                        paused={run.paused || ((run.nautilus || run.premarket) && run.status === "failed")}
+                        failed={!run.nautilus && !run.premarket && run.status === "failed"} refresh={refresh} />
                     )}
-                    {!run.nautilus && <button
+                    {!run.nautilus && !run.premarket && <button
                       type="button"
                       onClick={() => beginEdit(run)}
                       disabled={active}

@@ -1107,6 +1107,14 @@
     "hint": "Recherche erfordert einen laufenden Server und kann Modellkosten verursachen."
   },
   "scheduled": {
+    "premarket": {
+      "title": "Lokaler Morgenbericht",
+      "hint": "Mo–Fr um 08:30 Uhr Pekinger Zeit. Bei leerem Feld gilt die lokale Watchlist. Kein Modell oder Versand.",
+      "symbols": "Watchlist-Symbole",
+      "portfolio": "Gespeichertes Vibe-Portfolio statt lokaler Positionen verwenden",
+      "enable": "Morgenbericht planen",
+      "saved": "Morgenbericht geplant"
+    },
     "nautilus": {
       "series": "Forschungsreihe",
       "explain": "Modell darf anonymisierte Zahlen auswerten (ggf. kostenpflichtig)",

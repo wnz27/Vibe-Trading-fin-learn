@@ -1107,6 +1107,14 @@
     "hint": "La investigación requiere un servidor activo y puede generar gastos del modelo."
   },
   "scheduled": {
+    "premarket": {
+      "title": "Resumen matinal local",
+      "hint": "De lunes a viernes a las 08:30 de Pekín. Deja el campo vacío para usar la lista local. Sin modelo ni envíos.",
+      "symbols": "Símbolos de seguimiento",
+      "portfolio": "Usar las posiciones guardadas en Vibe en lugar de las del archivo",
+      "enable": "Programar resumen local",
+      "saved": "Resumen programado"
+    },
     "nautilus": {
       "series": "Serie de investigación",
       "explain": "Permitir que el modelo interprete cifras anonimizadas (puede tener coste)",

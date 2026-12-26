@@ -1107,6 +1107,14 @@
     "hint": "Research runs while the server is online and may incur model fees."
   },
   "scheduled": {
+    "premarket": {
+      "title": "Local morning brief",
+      "hint": "Weekdays at 08:30 Beijing time. Uses the local snapshot and its watchlist if you leave this blank. No model or delivery.",
+      "symbols": "Watchlist codes",
+      "portfolio": "Use saved Vibe portfolio instead of snapshot holdings",
+      "enable": "Schedule local brief",
+      "saved": "Morning brief scheduled"
+    },
     "nautilus": {
       "series": "Research series",
       "explain": "Allow model interpretation of sanitized figures (may incur fees)",

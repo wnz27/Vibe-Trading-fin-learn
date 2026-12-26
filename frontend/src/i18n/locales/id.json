@@ -1107,6 +1107,14 @@
     "hint": "Riset berjalan saat server aktif dan dapat menimbulkan biaya model."
   },
   "scheduled": {
+    "premarket": {
+      "title": "Ringkasan pagi lokal",
+      "hint": "Senin–Jumat pukul 08.30 waktu Beijing. Kosongkan untuk memakai daftar pantauan lokal. Tanpa model atau pengiriman.",
+      "symbols": "Kode pantauan",
+      "portfolio": "Gunakan portofolio tersimpan di Vibe sebagai pengganti posisi di berkas",
+      "enable": "Jadwalkan ringkasan",
+      "saved": "Ringkasan terjadwal"
+    },
     "nautilus": {
       "series": "Seri riset",
       "explain": "Izinkan model menafsirkan angka anonim (mungkin berbayar)",
