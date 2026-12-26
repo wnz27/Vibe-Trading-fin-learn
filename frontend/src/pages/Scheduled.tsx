@@ -820,7 +820,9 @@ export function Scheduled() {
                       {run.title && <span className="font-semibold">{run.title}</span>}
                       <span className="font-medium">{cadenceLabel(run)}</span>
                       <span className={hintClass}>{zone}</span>
-                      <StatusPill label={status.label} tone={status.tone} />
+                      {(!latest?.outcome || run.paused || run.status !== "completed") && (
+                        <StatusPill label={status.label} tone={status.tone} />
+                      )}
                     </div>
                     <p className="line-clamp-2 break-words text-sm text-muted-foreground">{run.prompt}</p>
                     <p className={hintClass}>
@@ -851,7 +853,14 @@ export function Scheduled() {
                       </p>
                     )}
                     {run.nautilus && !active && <NautilusRecovery id={run.id} refresh={refresh} />}
-                    {latest?.outcome && <p className="text-sm">{latest.research_date} · {t(`scheduled.nautilus.${latest.outcome}`)} {latest.error}</p>}
+                    {latest?.outcome && (
+                      <p className="flex flex-wrap items-center gap-2 text-sm">
+                        {latest.research_date}
+                        <StatusPill label={t(`scheduled.nautilus.${latest.outcome}`)}
+                          tone={latest.outcome === "review" ? "success" : latest.outcome === "failed" ? "danger" : "warning"} />
+                        {latest.error}
+                      </p>
+                    )}
                     {latest?.project_attachment_failed && (
                       <p className="text-xs text-warning">{t("scheduled.filing.unattached")}</p>
                     )}
@@ -936,7 +945,11 @@ export function Scheduled() {
                     )}
                   </div>
                   {run.source_type!=="system"&&<div className="flex flex-wrap items-center gap-1.5">
-                    {!active && !(run.nautilus && run.config.next_run === null) && !["expired", "cancelled"].includes(run.status) && <ResearchControls id={run.id} revision={run.revision} paused={run.paused} failed={run.status==="failed"} refresh={refresh} />}
+                    {!active && !(run.nautilus && run.config.next_run === null) && !["expired", "cancelled"].includes(run.status) && (
+                      <ResearchControls id={run.id} revision={run.revision}
+                        paused={run.paused || (run.nautilus && run.status === "failed")}
+                        failed={!run.nautilus && run.status === "failed"} refresh={refresh} />
+                    )}
                     {!run.nautilus && <button
                       type="button"
                       onClick={() => beginEdit(run)}

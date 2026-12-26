@@ -45,7 +45,8 @@ export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: str
     <div className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <label>{t("scheduled.nautilus.series")}{" "}
-          <input className={input} value={series} disabled={busy} onChange={e => {
+          <input className={input} value={series} disabled={busy}
+            onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} onChange={e => {
             setSeries(e.target.value); setPlan(undefined); setMessage("");
           }} />
         </label>
