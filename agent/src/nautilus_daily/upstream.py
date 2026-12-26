@@ -9,19 +9,15 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .contract import DAY, Invalid, identifier, read_binding, require
-from .exporter import attempt_path, register
+from .exporter import attempt_path, register, require_private_inputs
 
 
 def _preflight(args: argparse.Namespace) -> None:
     """Refuse a mismatched task before spending an upstream run."""
-    root = args.root.resolve()
     series = identifier(args.series)
     source = identifier(args.source)
     require(args.validation.is_file(), "缺少原始校验文件")
-    require(
-        all(not p.resolve().is_relative_to(root) for p in (args.registry, args.runs, args.validation)),
-        "原始运行、校验文件和登记须在发布区之外",
-    )
+    require_private_inputs(args.root, args.registry, args.runs, args.validation)
     if args.bind_path is not None:
         identifier(args.bind_path)
     try:

@@ -144,15 +144,21 @@ def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     )
 
 
+def require_private_inputs(root: Path, *paths: Path | None) -> None:
+    """Keep raw producer inputs and receipts outside the shared summary tree."""
+    published = root.resolve()
+    require(
+        all(not path.resolve().is_relative_to(published) for path in paths if path is not None),
+        "发布区与原始运行、校验文件和登记须分离",
+    )
+
+
 def _binding(root: Path, series: str, source: str, run: Path, path_id: str) -> Record:
+    require_private_inputs(root, run)
+    require(not root.resolve().is_relative_to(run.resolve()), "发布区与原始运行须分离")
     _, spec, _ = _source(run, path_id)
     binding = dict(series_id=identifier(series), source_task=identifier(source), **spec)
     validate_binding(binding, series)
-    require(
-        not root.resolve().is_relative_to(run.resolve())
-        and not run.resolve().is_relative_to(root.resolve()),
-        "发布区与原始运行须分离",
-    )
     return binding
 
 
@@ -411,13 +417,11 @@ def register(
         bind_path: Optional strategy path for a first binding.
     """
     require(exit_code == 0, "研究未成功结束")
+    require_private_inputs(root, registry, run, validation)
     binding = _registration_binding(root, series, source, run, bind_path)
     require(
         binding["source_task"] == source and binding["series_id"] == series,
         "来源任务不符",
-    )
-    require(
-        not registry.resolve().is_relative_to(root.resolve()), "结束登记须在发布区之外"
     )
     receipt = _seal(run, binding, day, validation)
     require(
@@ -510,6 +514,7 @@ def publish(
     diagnostic = binding["mode"] == "diagnostic"
     require(now >= start(day + DAY), "研究日尚未结束")
     _check_source_mode(diagnostic, run, registry, run_id, reason)
+    require_private_inputs(root, run, registry)
     summary: Record
     provenance: Record = {"warnings": [DIAGNOSTIC] if diagnostic else []}
     try:

@@ -372,6 +372,20 @@ def test_publication_cannot_write_to_source_or_linked_days(replay):
     assert not (run / "1.json").exists()
 
 
+def test_backfill_rechecks_the_location_of_the_selected_input(daily):
+    root, run, _ = daily
+    with pytest.raises(Invalid, match="发布区"):
+        publish(root, "daily", FIRST, registry=root / "registry")
+    assert not (root / "daily" / str(FIRST)).exists()
+
+
+def test_diagnostic_replay_requires_a_private_ledger(replay):
+    root, run = replay
+    with pytest.raises(Invalid, match="发布区"):
+        publish(root, SERIES, FIRST, run=run.rename(root / run.name))
+    assert not (root / SERIES / str(FIRST)).exists()
+
+
 def test_replacement_run_needs_matching_identity_and_explicit_reason(replay):
     root, run = replay
     info = json.loads((run / "run.json").read_bytes())
@@ -399,6 +413,31 @@ def test_registration_cannot_switch_the_frozen_strategy(daily):
     write(run / "run.json", info)
     with pytest.raises(Invalid, match="冻结策略"):
         register(root, "daily", FIRST, run.parent / "state", run, validation, exit_code=0, source="perp")
+
+
+@pytest.mark.parametrize("source", ["run", "validation", "registry"])
+def test_existing_series_requires_private_registration_inputs(daily, source):
+    root, run, validation = daily
+    registry = run.parent / "state"
+    if source == "run":
+        run = run.rename(root / run.name)
+    elif source == "validation":
+        validation = validation.rename(root / validation.name)
+    else:
+        registry = root / "state"
+    with pytest.raises(Invalid, match="发布区"):
+        register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
+    assert not registry.exists()
+
+
+def test_repeating_initial_registration_checks_the_existing_source(daily):
+    root, run, validation = daily
+    registry = run.parent / "state"
+    with pytest.raises(Invalid, match="绑定冲突"):
+        register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="other", bind_path=PATH)
+    assert not registry.exists()
+    register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp", bind_path=PATH)
+    assert (registry / "daily" / str(FIRST) / f"{run.name}.json").is_file()
 
 
 def test_registration_cannot_follow_a_link_into_the_published_tree(daily):
