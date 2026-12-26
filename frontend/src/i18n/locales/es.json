@@ -1116,6 +1116,10 @@
       "saved": "Resumen programado"
     },
     "nautilus": {
+      "waitForSource": "Registrar solo lagunas de datos mientras no haya una fuente formal vinculada",
+      "pending": "Cada día se registra solo la falta de datos, sin consultar al modelo. Las fuentes nuevas no se consideran fiables automáticamente. Cuando esté disponible la fuente formal, vuelve a revisar la vista previa y confirma el vínculo.",
+      "confirmGaps": "Confirmar el registro diario de datos faltantes",
+      "gapsEnabled": "Registro diario de datos faltantes activado",
       "series": "Serie de investigación",
       "explain": "Permitir que el modelo interprete cifras anonimizadas (puede tener coste)",
       "saved": "Vínculo guardado",

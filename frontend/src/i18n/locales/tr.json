@@ -1076,6 +1076,10 @@
       "saved": "Sabah özeti planlandı"
     },
     "nautilus": {
+      "waitForSource": "Resmî kaynak bağlanana kadar yalnızca veri eksiklerini kaydet",
+      "pending": "Her gün yalnızca veri eksikliği kaydedilir. Model çağrılmaz. Yeni kaynaklar otomatik olarak güvenilir kabul edilmez. Resmî kaynak hazır olduğunda bağlantıyı yeniden önizleyip onaylayın.",
+      "confirmGaps": "Günlük veri eksikliği kaydını onayla",
+      "gapsEnabled": "Günlük veri eksikliği kaydı etkinleştirildi",
       "series": "Araştırma serisi",
       "explain": "Modelin anonim verileri yorumlamasına izin ver (ücretli olabilir)",
       "saved": "Bağlantı kaydedildi",

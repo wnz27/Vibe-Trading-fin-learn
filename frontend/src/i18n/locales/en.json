@@ -1116,6 +1116,10 @@
       "saved": "Morning brief scheduled"
     },
     "nautilus": {
+      "waitForSource": "Record gaps only while no formal source is bound",
+      "pending": "Each day, only a data gap is recorded. No model is called. New sources are never trusted automatically. Once the formal source is available, preview and confirm the binding again.",
+      "confirmGaps": "Confirm daily gap tracking",
+      "gapsEnabled": "Daily gap tracking enabled",
       "series": "Research series",
       "explain": "Allow model interpretation of sanitized figures (may incur fees)",
       "saved": "Binding saved",

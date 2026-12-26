@@ -855,7 +855,7 @@ export function Scheduled() {
                         </Link>
                       </p>
                     )}
-                    {run.nautilus && !active && <NautilusRecovery id={run.id} refresh={refresh} />}
+                    {run.nautilus && !active && <NautilusRecovery id={run.id} refresh={refresh} canExplain={Boolean(run.config.model)} />}
                     {latest?.outcome && (
                       <p className="flex flex-wrap items-center gap-2 text-sm">
                         {latest.research_date}

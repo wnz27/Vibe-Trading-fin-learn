@@ -1116,6 +1116,10 @@
       "saved": "Ringkasan terjadwal"
     },
     "nautilus": {
+      "waitForSource": "Hanya catat kekosongan data selama sumber resmi belum ditautkan",
+      "pending": "Setiap hari, hanya kekosongan data yang dicatat tanpa memanggil model. Sumber baru tidak otomatis dipercaya. Setelah sumber resmi tersedia, pratinjau dan konfirmasi ulang tautannya.",
+      "confirmGaps": "Konfirmasi pencatatan harian kekosongan data",
+      "gapsEnabled": "Pencatatan harian kekosongan data diaktifkan",
       "series": "Seri riset",
       "explain": "Izinkan model menafsirkan angka anonim (mungkin berbayar)",
       "saved": "Tautan disimpan",

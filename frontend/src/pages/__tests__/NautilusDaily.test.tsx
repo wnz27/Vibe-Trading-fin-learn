@@ -6,6 +6,12 @@ import { request } from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({ request: vi.fn() }));
 
+const pendingPlan = {
+  project_id: "project", root_id: "publication", model: "",
+  next_run: "2025-04-09T00:15:00+00:00", research_date: "2025-04-08",
+  binding: { series_id: "btc-daily", mode: "simulation", pending: true },
+};
+
 it("requires a matching source preview before enabling and offers date-specific recovery", async () => {
   const refresh = vi.fn().mockResolvedValue(undefined);
   const plan = {
@@ -17,6 +23,9 @@ it("requires a matching source preview before enabling and offers date-specific 
   fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "test" } });
   fireEvent.click(screen.getByText("Preview binding"));
   expect(await screen.findByText(/BTCUSDT-50000-adaptive/)).toBeVisible();
+  expect(JSON.parse(String(vi.mocked(request).mock.calls.at(-1)?.[1]?.body))).toEqual({
+    project_id: "project", series: "test", explain: false,
+  });
   expect(refresh).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Confirm binding"));
   expect(await screen.findByText("Binding saved")).toBeVisible();
@@ -26,4 +35,56 @@ it("requires a matching source preview before enabling and offers date-specific 
   fireEvent.click(await screen.findByText("2025-04-08"));
   fireEvent.click(screen.getByText("Backfill"));
   expect(await screen.findByText("Facts only")).toBeVisible();
+});
+
+it("confirms only daily gaps until a new source has been previewed and confirmed", async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(request).mockResolvedValueOnce(pendingPlan).mockResolvedValueOnce({ id: "job" });
+  render(<NautilusSetup projectId="project" refresh={refresh} />);
+  fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "btc-daily" } });
+  const explain = screen.getByLabelText(/Allow model interpretation/);
+  fireEvent.click(explain);
+  fireEvent.click(screen.getByLabelText("Record gaps only while no formal source is bound"));
+  expect(explain).not.toBeChecked();
+  expect(explain).toBeDisabled();
+  fireEvent.click(screen.getByText("Preview binding"));
+  expect(await screen.findByText(/New sources are never trusted automatically/)).toBeVisible();
+  expect(screen.getByText(/btc-daily · UTC · project/)).toBeVisible();
+  expect(screen.getByText(/Research day 2025-04-08/)).toBeVisible();
+  expect(screen.queryByText(/Frozen strategy/)).not.toBeInTheDocument();
+  const preview = vi.mocked(request).mock.calls.at(-1);
+  expect(preview?.[0]).toBe("/scheduled-runs/nautilus/preview");
+  expect(preview?.[1]?.method).toBe("POST");
+  expect(JSON.parse(String(preview?.[1]?.body))).toEqual({
+    series: "btc-daily", project_id: "project", explain: false, wait_for_source: true,
+  });
+  fireEvent.click(screen.getByText("Confirm daily gap tracking"));
+  expect(await screen.findByText("Daily gap tracking enabled")).toBeVisible();
+  expect(request).toHaveBeenLastCalledWith("/scheduled-runs/nautilus/confirm", {
+    method: "POST", body: JSON.stringify(pendingPlan),
+  });
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("discards the pending preview and keeps interpretation off when gap tracking is deselected", async () => {
+  vi.mocked(request).mockResolvedValueOnce(pendingPlan);
+  render(<NautilusSetup projectId="project" refresh={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "btc-daily" } });
+  const wait = screen.getByLabelText("Record gaps only while no formal source is bound");
+  fireEvent.click(wait);
+  fireEvent.click(screen.getByText("Preview binding"));
+  expect(await screen.findByText("Confirm daily gap tracking")).toBeVisible();
+  fireEvent.click(wait);
+  expect(screen.getByText("Preview binding")).toBeVisible();
+  expect(screen.getByLabelText(/Allow model interpretation/)).toBeEnabled();
+  expect(screen.getByLabelText(/Allow model interpretation/)).not.toBeChecked();
+});
+
+it("offers model interpretation only for a job with confirmed model access", () => {
+  const refresh = vi.fn();
+  const { rerender } = render(<NautilusRecovery id="local" refresh={refresh} />);
+  expect(screen.getByText("Backfill")).toBeVisible();
+  expect(screen.queryByText("Add interpretation")).not.toBeInTheDocument();
+  rerender(<NautilusRecovery id="with-consent" refresh={refresh} canExplain />);
+  expect(screen.getByText("Add interpretation")).toBeVisible();
 });

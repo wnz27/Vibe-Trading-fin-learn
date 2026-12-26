@@ -1116,6 +1116,10 @@
       "saved": "Resumo agendado"
     },
     "nautilus": {
+      "waitForSource": "Registrar apenas lacunas de dados enquanto não houver uma fonte formal vinculada",
+      "pending": "Apenas a falta de dados é registrada diariamente, sem consultar o modelo. Novas fontes não são consideradas confiáveis automaticamente. Quando a fonte formal estiver disponível, visualize e confirme o vínculo novamente.",
+      "confirmGaps": "Confirmar registro diário de lacunas",
+      "gapsEnabled": "Registro diário de lacunas ativado",
       "series": "Série de pesquisa",
       "explain": "Permitir que o modelo interprete números anonimizados (pode haver custos)",
       "saved": "Vínculo salvo",

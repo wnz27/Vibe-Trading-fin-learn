@@ -1116,6 +1116,10 @@
       "saved": "Morgenbericht geplant"
     },
     "nautilus": {
+      "waitForSource": "Ohne verknüpfte reguläre Quelle nur Datenlücken erfassen",
+      "pending": "Täglich wird nur eine Datenlücke erfasst. Das Modell wird nicht aufgerufen. Neue Quellen gelten nicht automatisch als vertrauenswürdig. Sobald die reguläre Quelle verfügbar ist, prüfen und bestätigen Sie die Verknüpfung erneut.",
+      "confirmGaps": "Tägliche Erfassung von Datenlücken bestätigen",
+      "gapsEnabled": "Tägliche Erfassung von Datenlücken aktiviert",
       "series": "Forschungsreihe",
       "explain": "Modell darf anonymisierte Zahlen auswerten (ggf. kostenpflichtig)",
       "saved": "Verknüpfung gespeichert",
