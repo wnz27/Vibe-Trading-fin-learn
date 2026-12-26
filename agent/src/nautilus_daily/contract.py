@@ -19,6 +19,7 @@ READ_CUTOFF = EXPORT_CUTOFF + timedelta(minutes=1)
 RETRY_INTERVAL = timedelta(minutes=5)
 REVIEW_MINUTE = 15
 MINUTE = 60_000_000_000
+WIN_RATE_PLACES = 28
 DIAGNOSTIC = "历史诊断模拟，盘口与交易规则含诊断假设，成交价格待核实。"
 LEGACY = "原始诊断未封存产物哈希，无法验证历史文件是否被改动。"
 BALANCE = ("account", "reserve", "withdrawn", "floating", "wealth")
@@ -169,6 +170,7 @@ GAP_FIELDS = {"gap_start", "gap_end", "affected"}
 VALUATION = ["minute_count", "opening", "closing", "wealth_delta", "difference"]
 ALL_IMPACTS = list(COUNTS + AMOUNTS) + ["win_rate", "opening", "closing"]
 GAPS = (
+    "运行、引擎或冻结标识无效",
     "原始产物与封存记录不符",
     "研究未成功结束",
     "冻结记录不一致",
@@ -236,24 +238,17 @@ def validate_binding(binding: Record, series: str) -> None:
     )
 
 
-def validate(data: Record, binding: Record, day: date, revision: int) -> None:
-    """Check the closed schema and exact financial identities before publication or filing."""
-    gap = data.get("status") == "gap"
+def validate_provenance(data: Record) -> None:
+    """Check the run and its immutable engine and freeze identifiers."""
     require(
-        set(data) == (FIELDS | GAP_FIELDS if gap else FIELDS),
-        "摘要字段缺失或包含未授权字段",
+        _matches(data["run_id"], r"run-[a-f0-9]{32}")
+        and _matches(data["engine_version"], r"2\.[0-9]{1,6}\.[0-9]{1,6}(?:rc[0-9]+)?")
+        and _matches(data["freeze_id"], r"[a-f0-9]{64}"),
+        "运行、引擎或冻结标识无效",
     )
-    require(
-        type(data["schema_version"]) is int and data["schema_version"] == 1,
-        "未知摘要版本",
-    )
-    require(all(data[k] == binding[k] for k in BINDING), "来源与项目绑定不符")
-    require(
-        data["research_date"] == day.isoformat()
-        and data["period_start"] == start(day).isoformat()
-        and data["period_end"] == start(day + DAY).isoformat(),
-        "研究日或日界不符",
-    )
+
+
+def _validate_revision(data: Record, revision: int) -> None:
     require(
         type(data["revision"]) is int and data["revision"] == revision,
         "修订号与文件名不符",
@@ -267,58 +262,45 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
             and data["reason"] in REASONS,
             "修订前版或更正原因无效",
         )
+
+
+def _validate_publication(data: Record, day: date) -> None:
     require(
         _matches(
             data["published_at"],
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
         ),
         "发布时间或时区无效",
     )
     try:
         published = datetime.fromisoformat(data["published_at"])
-        require(published >= start(day + DAY), "发布时间早于日结")
     except (ValueError, TypeError):
         raise Invalid("发布时间或时区无效") from None
-    require(
-        (
-            data["warnings"] in ([DIAGNOSTIC], [DIAGNOSTIC, LEGACY])
-            if binding["mode"] == "diagnostic"
-            else data["warnings"] == []
-        ),
-        "诊断警告不符",
-    )
-    if not gap or any(data[k] is not None for k in PROVENANCE):
+    require(published >= start(day + DAY), "发布时间早于日结")
+
+
+def _validate_gap(data: Record) -> None:
+    for field in ("gap_start", "gap_end"):
         require(
-            _matches(data["run_id"], r"run-[a-f0-9]{32}")
-            and _matches(data["engine_version"], r"2\.[0-9.]{1,16}(?:rc[0-9]+)?")
-            and _matches(data["freeze_id"], r"[a-f0-9]{64}"),
-            "运行、引擎或冻结标识无效",
-        )
-    if gap:
-        for field in ("gap_start", "gap_end"):
-            require(
-                _matches(
-                    data[field], r"[0-9-]{10}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+00:00"
-                )
-                and data["period_start"] <= data[field] <= data["period_end"],
-                "缺口时间无效",
+            _matches(
+                data[field], r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:00\+00:00"
             )
-        require(
-            data["gap_start"] <= data["gap_end"]
-            and data["affected"] in (VALUATION, ALL_IMPACTS)
-            and all(data[k] is None for k in METRICS if k not in PROVENANCE)
-            and isinstance(data["gaps"], list)
-            and len(data["gaps"]) == 1
-            and data["gaps"][0] in GAPS,
-            "缺口原因或未知指标无效",
+            and data[field][:10] in (data["research_date"], data["period_end"][:10])
+            and data["period_start"] <= data[field] <= data["period_end"],
+            "缺口时间无效",
         )
-        return
-    require(data["status"] == "complete" and data["gaps"] == [], "质量状态无效")
-    require(data["data_as_of"] == data["period_end"], "截止时间未覆盖研究日")
     require(
-        type(data["minute_count"]) is int and data["minute_count"] == 1440,
-        "分钟覆盖不足",
+        data["gap_start"] <= data["gap_end"]
+        and data["affected"] in (VALUATION, ALL_IMPACTS)
+        and all(data[k] is None for k in METRICS if k not in PROVENANCE)
+        and isinstance(data["gaps"], list)
+        and len(data["gaps"]) == 1
+        and data["gaps"][0] in GAPS,
+        "缺口原因或未知指标无效",
     )
+
+
+def _validate_activity(data: Record) -> None:
     for key in COUNTS:
         require(
             type(data[key]) is int and 0 <= data[key] < 2**63, f"{key} 须为非负整数"
@@ -336,15 +318,21 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
         ),
         "事件范围与活动不符",
     )
-    require(
-        data["closed"] <= data["fills"]
-        and (
-            0 <= _amount(data["win_rate"], "win_rate") <= 1
-            if data["closed"]
-            else data["win_rate"] is None
-        ),
-        "胜率或样本无效",
-    )
+
+
+def _validate_win_rate(data: Record) -> None:
+    closed = data["closed"]
+    require(closed <= data["fills"], "胜率或样本无效")
+    if not closed:
+        require(data["win_rate"] is None, "胜率或样本无效")
+        return
+    rate = _amount(data["win_rate"], "win_rate")
+    # The publisher rounds a whole number of winning trades to 28 decimal places.
+    wins = round(rate * closed)
+    require(0 <= rate <= 1 and round(Decimal(wins) / closed, WIN_RATE_PLACES) == rate, "胜率或样本无效")
+
+
+def _validate_balances(data: Record) -> None:
     for field in ("opening", "closing"):
         state = data[field]
         require(isinstance(state, dict) and set(state) == set(BALANCE), "账本字段错误")
@@ -354,10 +342,58 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
         amount = _amount(data[key], key)
         if key in ("maker", "taker", "topup", "withdrawn"):
             require(amount >= 0, "费用或划转金额无效")
-        if (not data["fills"] and key in ("maker", "taker", "gross")) or span is None:
+        if (not data["fills"] and key in ("maker", "taker", "gross")) or data["event_range"] is None:
             require(not amount or key == "wealth_delta", "活动记录与账目不符")
+
+
+def _validate_header(data: Record, binding: Record, day: date, revision: int) -> None:
+    require(
+        type(data["schema_version"]) is int and data["schema_version"] == 1,
+        "未知摘要版本",
+    )
+    require(all(data[k] == binding[k] for k in BINDING), "来源与项目绑定不符")
+    require(
+        data["research_date"] == day.isoformat()
+        and data["period_start"] == start(day).isoformat()
+        and data["period_end"] == start(day + DAY).isoformat(),
+        "研究日或日界不符",
+    )
+    _validate_revision(data, revision)
+    _validate_publication(data, day)
+    require(
+        (
+            data["warnings"] in ([DIAGNOSTIC], [DIAGNOSTIC, LEGACY])
+            if binding["mode"] == "diagnostic"
+            else data["warnings"] == []
+        ),
+        "诊断警告不符",
+    )
+
+
+def validate(data: Record, binding: Record, day: date, revision: int) -> None:
+    """Check the closed schema and exact financial identities before publication or filing."""
+    gap = data.get("status") == "gap"
+    require(
+        set(data) == (FIELDS | GAP_FIELDS if gap else FIELDS),
+        "摘要字段缺失或包含未授权字段",
+    )
+    _validate_header(data, binding, day, revision)
+    if not gap or any(data[k] is not None for k in PROVENANCE):
+        validate_provenance(data)
+    if gap:
+        _validate_gap(data)
+        return
+    require(data["status"] == "complete" and data["gaps"] == [], "质量状态无效")
+    require(data["data_as_of"] == data["period_end"], "截止时间未覆盖研究日")
+    require(
+        type(data["minute_count"]) is int and data["minute_count"] == 1440,
+        "分钟覆盖不足",
+    )
+    _validate_activity(data)
+    _validate_balances(data)
     with localcontext() as ctx:
         ctx.prec = 96
+        _validate_win_rate(data)
         reconcile(data)
 
 
