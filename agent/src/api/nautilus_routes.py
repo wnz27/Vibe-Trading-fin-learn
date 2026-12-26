@@ -18,6 +18,7 @@ class Selection(BaseModel):
     project_id: str
     series: str
     explain: bool = False
+    wait_for_source: bool = False
 
 
 class Backfill(BaseModel):
@@ -44,7 +45,10 @@ def register(app: FastAPI, auth: Callable[..., Any]) -> None:
     def check(selection: Selection) -> Record:
         try:
             return preview(
-                selection.project_id, selection.series, explain=selection.explain
+                selection.project_id,
+                selection.series,
+                explain=selection.explain,
+                wait_for_source=selection.wait_for_source,
             )
         except Invalid as exc:
             raise HTTPException(422, str(exc)) from exc

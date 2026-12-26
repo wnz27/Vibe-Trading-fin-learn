@@ -28,6 +28,7 @@ from .contract import (
     Record,
     digest,
     fingerprint,
+    identifier,
     read_binding,
     read_day,
     require,
@@ -91,13 +92,34 @@ def _check_project_mode(project_id: str, mode: str) -> None:
         require(revision.evidence[0].get("mode") == mode, message)
 
 
+def _waiting(series: str) -> Record:
+    return dict(series_id=identifier(series), mode="simulation", pending=True)
+
+
+def _selection(root: Path, series: str, wait_for_source: bool) -> Record:
+    try:
+        binding = read_binding(root, series)
+    except FileNotFoundError:
+        if not wait_for_source:
+            raise
+        return _waiting(series)
+    require(not wait_for_source, "已有正式或诊断来源，请取消等待模式并核对绑定")
+    return binding
+
+
 def preview(
-    project_id: str, series: str, *, explain: bool, now: datetime | None = None
+    project_id: str,
+    series: str,
+    *,
+    explain: bool,
+    wait_for_source: bool = False,
+    now: datetime | None = None,
 ) -> Record:
     """Validate the operator-selected project, source and optional model before consent."""
     _active(project_id)
     root = _root()
-    binding = read_binding(root, series)
+    require(not (wait_for_source and explain), "等待接入时只记录缺口，不能授权模型")
+    binding = _selection(root, series, wait_for_source)
     now = now or datetime.now(timezone.utc)
     due = _next_review(now)
     diagnostic = binding["mode"] == "diagnostic"
@@ -116,6 +138,25 @@ def preview(
     )
 
 
+def _confirm_source(current: ScheduledResearchJob, job: ScheduledResearchJob) -> ScheduledResearchJob:
+    """Upgrade a waiting receiver without replacing its dates, receipts or pause state."""
+    binding = job.config["binding"]
+    require(
+        current.is_nautilus_review
+        and current.project_id == job.project_id
+        and current.config["root_id"] == job.config["root_id"]
+        and current.config["binding"] == _waiting(binding["series_id"])
+        and binding["mode"] == "simulation"
+        and current.status != JobStatus.RUNNING
+        and not current.delivery_channel,
+        "待接入任务不可用或已变化，请核对任务",
+    )
+    current.config.update(binding=binding, model=job.config["model"])
+    current.prompt = job.prompt
+    require(default_store().update_current(current), "任务已变化，请重新预览")
+    return current
+
+
 def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob:
     """Confirm the exact preview. Diagnostics are manual-only and never scheduled."""
     pid, series = plan["project_id"], plan["binding"]["series_id"]
@@ -126,7 +167,7 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
     job = ScheduledResearchJob(
         id=f"nautilus_{pid}_{series}",
         title=f"Nautilus · {series}",
-        prompt=plan["binding"]["path_id"],
+        prompt=plan["binding"].get("path_id", "正式来源待接入，仅记录每日缺口"),
         project_id=pid,
         executor_kind="internal",
         internal_callable=NAUTILUS_DAILY,
@@ -138,10 +179,12 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
         config=plan,
     )
     with locked(_directory(job).parent / f"{pid}.lock"):
-        require(
-            plan == preview(pid, series, explain=bool(plan["model"]), now=now),
-            "预览已变化，请重新确认",
-        )
+        pending = plan["binding"].get("pending", False)
+        expected = preview(pid, series, explain=bool(plan["model"]), wait_for_source=pending, now=now)
+        require(digest(plan) == digest(expected), "预览已变化，请重新确认")
+        current = default_store().get(job.id)
+        if current and current.config.get("binding", {}).get("pending") and not pending:
+            return _confirm_source(current, job)
         default_store().create(job)
     return job
 
@@ -216,7 +259,7 @@ def _file(
             subject=(
                 None
                 if previous
-                else f"{day} UTC · {binding['series_id']} · {binding['path_id']}"
+                else f"{day} UTC · {binding['series_id']} · {binding.get('path_id', '每日复盘')}"
             ),
             verification_status="unverified",
             completeness="partial" if entry["outcome"] != "review" else "complete",
@@ -244,7 +287,9 @@ def _read_summary(
     try:
         root = _root()
         require(digest({"root": str(root)}) == job.config["root_id"], "发布位置已变更")
-        require(read_binding(root, binding["series_id"]) == binding, "来源绑定已变更")
+        published = read_binding(root, binding["series_id"])
+        require(not binding.get("pending"), "已发现来源，请重新预览并确认绑定")
+        require(published == binding, "来源绑定已变更")
         summary = read_day(root, binding, day, known)
         require(summary["revision"] >= max(known), "旧修订不能覆盖已归档版本")
     except FileNotFoundError:
@@ -299,11 +344,7 @@ def _begin_review(
         summary, error = _filed_facts(job, day, last), ""
     else:
         summary, error = _read_summary(job, day, state)
-        if (
-            error == "未收到摘要"
-            and not manual
-            and now < start(day + DAY) + READ_CUTOFF
-        ):
+        if not manual and _should_wait(job, error, day, now):
             return {
                 "outcome": "waiting",
                 "research_date": str(day),
@@ -325,6 +366,12 @@ def _begin_review(
         outcome="gap" if error else "facts",
     )
     return _select_filing(state, entry)
+
+
+def _should_wait(job: ScheduledResearchJob, error: str, day: date, now: datetime) -> bool:
+    if now >= start(day + DAY) + READ_CUTOFF:
+        return False
+    return error == "未收到摘要" or bool(job.config["binding"].get("pending"))
 
 
 def _input_fingerprint(
@@ -352,6 +399,19 @@ def _select_filing(state: Record, entry: report.ReviewEntry) -> Record | None:
     return None
 
 
+def _restore_binding(state: Record, binding: Record) -> None:
+    """Only a receipt with no previous producer evidence can take its first binding."""
+    previous = state.setdefault("binding", binding)
+    if previous != binding:
+        require(
+            previous == _waiting(binding["series_id"])
+            and binding["mode"] == "simulation"
+            and not state["known"],
+            "序列历史绑定已变化",
+        )
+        state["binding"] = binding
+
+
 def _review(
     job: ScheduledResearchJob,
     day: date,
@@ -368,7 +428,7 @@ def _review(
         if path.is_file()
         else {"history": [], "known": {}}
     )
-    require(state.setdefault("binding", binding) == binding, "序列历史绑定已变化")
+    _restore_binding(state, binding)
     history = state["history"]
     last = history[-1] if history else {}
     if "active" in state:

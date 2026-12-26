@@ -237,12 +237,22 @@ def _evidence_lines(data: Record, entry: ReviewEntry) -> list[str]:
 def render(binding: Record, entry: ReviewEntry) -> str:
     """Produce the exact Markdown saved by Projects and exported by Reports."""
     data = entry["summary"] or {}
+    day = entry["research_date"]
+    if binding.get("pending"):
+        return "\n".join([
+            f'# {day} UTC｜{binding["series_id"]} · 正式来源待接入 · 待核实',
+            f'数据截止 未知 · 生成 {entry["generated_at"]}',
+            "",
+            "## 数据质量",
+            *_gap_lines({}, entry),
+            "正式来源须由项目所有者重新预览并确认后才能读取。未调用模型。",
+            *_evidence_lines({}, entry),
+        ])
     mode = (
         "历史诊断模拟"
         if binding["mode"] == "diagnostic"
         else ("历史补报 · 模拟" if entry["manual"] else "每日模拟")
     )
-    day = entry["research_date"]
     lines = [
         f'# {day} UTC｜{binding["path_id"]} · {mode} · 待核实',
         "",
