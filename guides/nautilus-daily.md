@@ -28,6 +28,8 @@ done
 
 前提是上游能每天产出覆盖完整研究日的正式模拟账本。历史固定窗口只能演练。先以同一来源、同一策略已通过校验的正式运行作为绑定样本。日常任务使用独立序列与项目。新运行可以更换运行 ID。改标的、本金、路径、策略代码、冻结参数或规则时使用新序列。
 
+已有每日生产命令时，可使用[上游退出登记](nautilus-upstream.md)完成首次绑定和逐日登记，再用[本机 UTC 调度](nautilus-dispatch.md)自动导出。接入后直接跳到本节的 Vibe 服务配置。下面的手动绑定、退出钩子和外部调度适用于自行管理计划时点的环境。请勿重复配置。
+
 ```bash
 python -m src.nautilus_daily bind --root "$PUB" --series btc-daily \
   --source perp --run "$FORMAL_RUN" --path BTCUSDT-50000-adaptive
