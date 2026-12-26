@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -15,6 +16,7 @@ from .contract import (
     ALL_IMPACTS,
     EXPORT_CUTOFF,
     VALUATION,
+    WIN_RATE_PLACES,
     BALANCE,
     DAY,
     DIAGNOSTIC,
@@ -35,6 +37,7 @@ from .contract import (
     GAPS,
     read_day,
     validate_binding,
+    validate_provenance,
 )
 
 
@@ -45,15 +48,12 @@ def _commit(file: Path, data: Record) -> None:
     )
     file.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
-        dir=file.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False
+        dir=file.parent, suffix=".tmp", mode="w", encoding="utf-8"
     ) as tmp:
-        try:
-            json.dump(data, tmp, ensure_ascii=False, allow_nan=False)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            os.link(tmp.name, file)
-        finally:
-            os.unlink(tmp.name)
+        json.dump(data, tmp, ensure_ascii=False, allow_nan=False)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, file)
 
 
 class _MinuteGap(Invalid):
@@ -63,12 +63,15 @@ class _MinuteGap(Invalid):
         self.last = datetime.fromtimestamp(last // 10**9, timezone.utc).isoformat()
 
 
-def _verify_artifacts(run: Path, path_id: str, info: Record) -> None:
+def _verify_artifacts(run: Path, path: Record, info: Record) -> None:
     # Early diagnostic archives predate the v2 artifact manifest.
     if "artifacts" not in info and info["diagnostic"]:
         return
-    for name in ("events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"):
-        key = f"{path_id}/{name}"
+    names = ["events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"]
+    if path.get("prefix_events") is not None:
+        names.append("prefix.json")
+    for name in names:
+        key = f'{path["id"]}/{name}'
         with (run / key).open("rb") as file:
             actual = hashlib.file_digest(file, "sha256").hexdigest()
         require(
@@ -78,12 +81,19 @@ def _verify_artifacts(run: Path, path_id: str, info: Record) -> None:
         )
 
 
+def _provenance(info: Record) -> Record:
+    return dict(
+        run_id=info["run_id"], engine_version=info["engine"], freeze_id=info["freeze"]
+    )
+
+
 def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     info = json.loads((run / "run.json").read_bytes())
     raw = (run / "freeze.json").read_bytes()
     frozen = json.loads(raw)
     require(
         info["freeze"] == hashlib.sha256(raw).hexdigest()
+        and info.get("checkpoint") == frozen.get("checkpoint")
         and all(
             info[k] == frozen[k]
             for k in ("engine", "sources", "lock", "warmup", "end", "split", "start")
@@ -94,6 +104,7 @@ def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
         info["run_id"] == run.name and type(info["diagnostic"]) is bool,
         "运行标识不一致",
     )
+    validate_provenance(_provenance(info))
     expected = "diagnostic" if info["diagnostic"] else "passed"
     require(
         info["status"] == expected and (run / "report.html").stat().st_size,
@@ -107,7 +118,7 @@ def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
     ]
     symbol, capital = plan["symbol"], str(plan["capital"])
     require(path_id == f"{symbol}-{capital}-{plan['path']}", "路径与冻结计划不符")
-    _verify_artifacts(run, path_id, info)
+    _verify_artifacts(run, path, info)
     version = digest(
         dict(
             plan=plan,
@@ -141,8 +152,23 @@ def bind(root: Path, series: str, source: str, run: Path, path_id: str) -> Recor
         and not run.resolve().is_relative_to(root.resolve()),
         "发布区与原始运行须分离",
     )
-    _commit(root / series / "series.json", binding)
+    try:
+        _commit(root / series / "series.json", binding)
+    except FileExistsError:
+        require(read_binding(root, series) == binding, "序列绑定冲突")
     return binding
+
+
+def _minute_state(row: Record, ts: int, expected: int) -> Record:
+    if ts != expected:
+        # Off-grid samples belong to the minute ending immediately after them.
+        minute = ((ts + MINUTE - 1) // MINUTE) * MINUTE
+        first = min(expected, minute)
+        raise _MinuteGap("分钟点缺失、重复或乱序", first, max(first, minute - MINUTE))
+    values = [Decimal(row[key]) for key in BALANCE]
+    if not all(x.is_finite() for x in values) or sum(values[:3]) != values[4]:
+        raise _MinuteGap("分钟财富不平", ts, ts)
+    return dict(zip(BALANCE, map(number, values)))
 
 
 def _balances(
@@ -166,14 +192,8 @@ def _balances(
                 continue
             if ts > end:
                 break
-            if ts != expected:
-                first, last = (expected, ts - MINUTE) if ts > expected else (ts, ts)
-                raise _MinuteGap("分钟点缺失、重复或乱序", first, max(first, last))
+            state = _minute_state(row, ts, expected)
             expected += MINUTE
-            values = [Decimal(row[key]) for key in BALANCE]
-            if not all(x.is_finite() for x in values) or sum(values[:3]) != values[4]:
-                raise _MinuteGap("分钟财富不平", ts, ts)
-            state = dict(zip(BALANCE, map(number, values)))
             if ts == begin:
                 opening = state
     if expected <= end:
@@ -182,73 +202,93 @@ def _balances(
     return opening, state
 
 
+def _events(
+    folder: Path, warmup: int, end: int, expected: Counter[str]
+) -> Iterator[Record]:
+    # Check the archive's sequence, timestamps and audit counts. Never send
+    # later trades to the cash-flow or closed-trade calculations.
+    observed: Counter[str] = Counter()
+    previous = 0
+    with (folder / "events.jsonl").open(encoding="utf-8") as file:
+        for seq, line in enumerate(file):
+            event = json.loads(line)
+            ts = event["ts"]
+            require(
+                type(ts) is int
+                and type(event["sequence"]) is int
+                and event["sequence"] == seq
+                and ts >= previous,
+                "事件缺失或乱序",
+            )
+            previous = ts
+            if ts > warmup:
+                observed[event["kind"]] += 1
+                if ts <= end:
+                    yield event
+    require(observed == expected, "事件覆盖不完整")
+
+
+def _changes(event: Record) -> dict[str, Decimal]:
+    kind = event["kind"]
+    require(kind != "transfer_failed", "资金划转失败")
+    if kind == "fill":
+        require(event["liquidity"] in ("MAKER", "TAKER"), "成交费用类型未知")
+        return {
+            "gross": Decimal(event["gross"]),
+            event["liquidity"].lower(): Decimal(event["fee"]),
+        }
+    if kind in ("funding", "topup"):
+        return {kind: Decimal(event["amount"])}
+    if kind == "withdraw":
+        return {"withdrawn": -Decimal(event["amount"])}
+    return {}
+
+
+def _closed_pnl(
+    event: Record, changes: dict[str, Decimal], net: dict[int, Decimal]
+) -> Decimal | None:
+    # An open trade carries its costs across the day boundary.
+    if event["kind"] == "funding":
+        net[event["group"]] += changes["funding"]
+    if event["kind"] == "fill":
+        group = event["group"]
+        net[group] += changes["gross"] - changes[event["liquidity"].lower()]
+        position = Decimal(event["net"])
+        require(position.is_finite(), "来源文件缺失或损坏")
+        if not position:
+            return net.pop(group)
+    return None
+
+
 def _activity(
     folder: Path, begin: int, end: int, warmup: int, expected: Counter[str]
 ) -> Record:
-    observed: Counter[str] = Counter()
-    remaining = 0
-    totals = dict.fromkeys(
+    totals: dict[str, Decimal] = dict.fromkeys(
         ("gross", "maker", "taker", "funding", "topup", "withdrawn"), Decimal(0)
     )
     net: dict[int, Decimal] = defaultdict(Decimal)
     counts: Counter[str] = Counter()
     first = last = None
-    previous = wins = closed = 0
-    with (folder / "events.jsonl").open(encoding="utf-8") as file:
-        for seq, line in enumerate(file):
-            event = json.loads(line)
-            ts = event["ts"]
-            if ts > end:
-                # The audit covers the entire archive. Count opaque trailing records
-                # for completeness without interpreting future trades or P&L.
-                remaining = 1 + sum(1 for _ in file)
-                break
-            require(event["sequence"] == seq and ts >= previous, "事件缺失或乱序")
-            previous = ts
-            kind = event["kind"]
-            if ts > warmup:
-                observed[kind] += 1
-            if ts > begin:
-                first = seq if first is None else first
-                last = seq
-                counts[kind] += 1
-                require(kind != "transfer_failed", "资金划转失败")
-                if kind in ("topup", "withdraw"):
-                    amount = Decimal(event["amount"])
-                    if kind == "topup":
-                        totals["topup"] += amount
-                    else:
-                        totals["withdrawn"] -= amount
-            if kind == "funding":
-                amount = Decimal(event["amount"])
-                net[event["group"]] += amount
-                if ts > begin:
-                    totals["funding"] += amount
-            if kind == "fill":
-                group = event["group"]
-                gross, fee = Decimal(event["gross"]), Decimal(event["fee"])
-                net[group] += gross - fee
-                if ts > begin:
-                    require(
-                        event["liquidity"] in ("MAKER", "TAKER"), "成交费用类型未知"
-                    )
-                    totals[event["liquidity"].lower()] += fee
-                    totals["gross"] += gross
-                if not Decimal(event["net"]):
-                    pnl = net.pop(group)
-                    if ts > begin:
-                        closed += 1
-                        wins += pnl > 0
-    require(
-        observed <= expected and observed.total() + remaining == expected.total(),
-        "事件覆盖不完整",
-    )
+    wins = closed = 0
+    for event in _events(folder, warmup, end, expected):
+        changes = _changes(event)
+        pnl = _closed_pnl(event, changes, net)
+        if event["ts"] <= begin:
+            continue
+        first = event["sequence"] if first is None else first
+        last = event["sequence"]
+        counts[event["kind"]] += 1
+        for key, value in changes.items():
+            totals[key] += value
+        if pnl is not None:
+            closed += 1
+            wins += pnl > 0
     return dict(
         signals=counts["signal"],
         submitted=counts["submit"],
         fills=counts["fill"],
         closed=closed,
-        win_rate=number(round(Decimal(wins) / closed, 28)) if closed else None,
+        win_rate=number(round(Decimal(wins) / closed, WIN_RATE_PLACES)) if closed else None,
         event_range=[first, last] if first is not None else None,
         **{key: number(v) for key, v in totals.items()},
     )
@@ -257,9 +297,7 @@ def _activity(
 def _summary(binding: Record, day: date, run: Path, provenance: Record) -> Record:
     info, spec, parts = _source(run, binding["path_id"])
     require(all(binding[k] == v for k, v in spec.items()), "来源或冻结策略不符")
-    provenance.update(
-        run_id=info["run_id"], engine_version=info["engine"], freeze_id=info["freeze"]
-    )
+    provenance.update(_provenance(info))
     if info["diagnostic"] and "artifacts" not in info:
         provenance["warnings"].append(LEGACY)
     begin = int(start(day).timestamp()) * 10**9
@@ -316,6 +354,7 @@ def _seal(run: Path, binding: Record, day: date, validation: Path) -> Record:
         day=day.isoformat(),
         run=str(run.resolve()),
         validation=str(validation.resolve()),
+        validation_hash=info["validation"],
         freeze=info["freeze"],
         warmup=info["warmup"],
         end=info["end"],
@@ -351,10 +390,10 @@ def register(
         "研究区间未覆盖目标日",
     )
     target = registry / series / day.isoformat() / f"{identifier(run.name)}.json"
-    if target.exists():
-        require(json.loads(target.read_bytes()) == receipt, "结束登记冲突")
-    else:
+    try:
         _commit(target, receipt)
+    except FileExistsError:
+        require(json.loads(target.read_bytes()) == receipt, "结束登记冲突")
 
 
 def _registered(binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
@@ -362,7 +401,8 @@ def _registered(binding: Record, day: date, registry: Path, run_id: str | None) 
         (registry / binding["series_id"] / day.isoformat()).glob("*.json")
     )
     if run_id:
-        candidates = [path for path in candidates if path.stem == identifier(run_id)]
+        selected = identifier(run_id)
+        candidates = [path for path in candidates if path.stem == selected]
     require(candidates, "未收到成功结束登记")
     require(len(candidates) == 1, "存在多个候选运行")
     receipt = json.loads(candidates[0].read_bytes())
@@ -373,6 +413,34 @@ def _registered(binding: Record, day: date, registry: Path, run_id: str | None) 
         "来源与结束登记不一致",
     )
     return run
+
+
+def _check_source_mode(
+    diagnostic: bool,
+    run: Path | None,
+    registry: Path | None,
+    run_id: str | None,
+    reason: str | None,
+) -> None:
+    if diagnostic:
+        require(run is not None and registry is None and not run_id, "诊断须指定运行")
+    else:
+        require(run is None and registry is not None, "日常须使用结束登记")
+        require(not run_id or reason, "指定更正运行须说明原因")
+
+
+def _gap(exc: Exception, day: date, provenance: Record) -> Record:
+    message = str(exc) if isinstance(exc, Invalid) and str(exc) in GAPS else "来源文件缺失或损坏"
+    gap: Record = dict.fromkeys(METRICS)
+    gap.update(
+        **provenance,
+        status="gap",
+        gaps=[message],
+        gap_start=exc.first if isinstance(exc, _MinuteGap) else start(day).isoformat(),
+        gap_end=exc.last if isinstance(exc, _MinuteGap) else start(day + DAY).isoformat(),
+        affected=VALUATION if isinstance(exc, _MinuteGap) else ALL_IMPACTS,
+    )
+    return gap
 
 
 def publish(
@@ -387,17 +455,11 @@ def publish(
     run_id: str | None = None,
 ) -> Path | None:
     """Publish an immutable day or a reasoned gap. Repeated exports are idempotent."""
-    directory = root / identifier(series)
     binding = read_binding(root, series)
     now = now or datetime.now(timezone.utc)
     diagnostic = binding["mode"] == "diagnostic"
-    require(not run_id or (not diagnostic and reason), "指定更正运行须说明原因")
     require(now >= start(day + DAY), "研究日尚未结束")
-    require(
-        (diagnostic and run is not None and registry is None)
-        or (not diagnostic and registry is not None and run is None),
-        "诊断须指定运行，日常须使用结束登记",
-    )
+    _check_source_mode(diagnostic, run, registry, run_id, reason)
     summary: Record
     provenance: Record = {"warnings": [DIAGNOSTIC] if diagnostic else []}
     try:
@@ -419,26 +481,7 @@ def publish(
     ) as exc:
         if not diagnostic and now < start(day + DAY) + EXPORT_CUTOFF:
             return None
-        message = (
-            str(exc)
-            if isinstance(exc, Invalid) and str(exc) in GAPS
-            else "来源文件缺失或损坏"
-        )
-        summary = {key: None for key in METRICS}
-        summary.update(
-            **provenance,
-            status="gap",
-            gaps=[message],
-            gap_start=(
-                exc.first if isinstance(exc, _MinuteGap) else start(day).isoformat()
-            ),
-            gap_end=(
-                exc.last
-                if isinstance(exc, _MinuteGap)
-                else start(day + DAY).isoformat()
-            ),
-            affected=VALUATION if isinstance(exc, _MinuteGap) else ALL_IMPACTS,
-        )
+        summary = _gap(exc, day, provenance)
     data = dict(
         binding,
         **summary,
@@ -448,17 +491,23 @@ def publish(
         period_end=start(day + DAY).isoformat(),
         published_at=now.isoformat(),
     )
-    folder = directory / day.isoformat()
-    previous = max(
-        (int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit()), default=0
-    )
-    if previous:
-        prior = folder / f"{previous}.json"
+    return _publish_revision(root, binding, day, data, reason)
+
+
+def _publish_revision(
+    root: Path, binding: Record, day: date, data: Record, reason: str | None
+) -> Path:
+    folder = root / binding["series_id"] / day.isoformat()
+    try:
         old = read_day(root, binding, day)
+    except FileNotFoundError:
+        previous = 0
+    else:
+        previous = old["revision"]
         if fingerprint(old) == fingerprint(data):
-            return prior
+            return folder / f"{previous}.json"
         if old["status"] == "gap" and data["status"] == "complete":
-            reason = "补齐缺失数据"
+            reason = reason or "补齐缺失数据"
         require(reason, "更正须说明原因")
     data.update(
         revision=previous + 1,
@@ -470,8 +519,7 @@ def publish(
     try:
         _commit(target, data)
     except FileExistsError:
-        require(
-            fingerprint(read_day(root, binding, day)) == fingerprint(data),
-            "并发修订冲突",
-        )
+        current = read_day(root, binding, day)
+        require(fingerprint(current) == fingerprint(data), "并发修订冲突")
+        return folder / f'{current["revision"]}.json'
     return target
