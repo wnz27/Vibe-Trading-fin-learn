@@ -810,6 +810,7 @@ export function Scheduled() {
             {runs.map((run) => {
               const status = statusLabel(run);
               const active = run.status === "running" || run.delivery_status === "sending";
+              const isLocalReview = run.nautilus || run.premarket;
               const latest = run.run_history?.[0];
               const zone = displayZone(run);
               return (
@@ -949,10 +950,10 @@ export function Scheduled() {
                   {run.source_type!=="system"&&<div className="flex flex-wrap items-center gap-1.5">
                     {!active && !(run.nautilus && run.config.next_run === null) && !["expired", "cancelled"].includes(run.status) && (
                       <ResearchControls id={run.id} revision={run.revision}
-                        paused={run.paused || ((run.nautilus || run.premarket) && run.status === "failed")}
-                        failed={!run.nautilus && !run.premarket && run.status === "failed"} refresh={refresh} />
+                        paused={run.paused || (isLocalReview && run.status === "failed")}
+                        failed={!isLocalReview && run.status === "failed"} refresh={refresh} />
                     )}
-                    {!run.nautilus && !run.premarket && <button
+                    {!isLocalReview && <button
                       type="button"
                       onClick={() => beginEdit(run)}
                       disabled={active}
