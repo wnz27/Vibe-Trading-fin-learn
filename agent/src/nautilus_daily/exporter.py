@@ -30,7 +30,7 @@ from .contract import (
     fingerprint,
     identifier,
     number,
-    reconcile,
+    parse_record,
     require,
     start,
     validate,
@@ -38,6 +38,7 @@ from .contract import (
     GAPS,
     read_day,
     validate_binding,
+    validate_metrics,
     validate_provenance,
 )
 
@@ -89,9 +90,9 @@ def _provenance(info: Record) -> Record:
 
 
 def _source(run: Path, path_id: str) -> tuple[Record, Record, int]:
-    info = json.loads((run / "run.json").read_bytes())
+    info = parse_record((run / "run.json").read_bytes())
     raw = (run / "freeze.json").read_bytes()
-    frozen = json.loads(raw)
+    frozen = parse_record(raw)
     require(
         info["freeze"] == hashlib.sha256(raw).hexdigest()
         and info.get("checkpoint") == frozen.get("checkpoint")
@@ -198,10 +199,9 @@ def _balances(
     with gzip.open(folder / "wealth.csv.gz", "rt", encoding="utf-8") as file:
         for row in csv.DictReader(file):
             ts = int(row["ts"])
-            if ts < begin:
+            # A later timestamp cannot prove that no duplicate follows it.
+            if not begin <= ts <= end:
                 continue
-            if ts > end:
-                break
             state = _minute_state(row, ts, expected)
             expected += MINUTE
             if ts == begin:
@@ -221,7 +221,7 @@ def _events(
     previous = 0
     with (folder / "events.jsonl").open(encoding="utf-8") as file:
         for seq, line in enumerate(file):
-            event = json.loads(line)
+            event = parse_record(line)
             ts = event["ts"]
             require(
                 type(ts) is int
@@ -240,12 +240,13 @@ def _events(
 
 def _changes(event: Record) -> dict[str, Decimal]:
     kind = event["kind"]
-    require(kind != "transfer_failed", "资金划转失败")
     if kind == "fill":
         require(event["liquidity"] in ("MAKER", "TAKER"), "成交费用类型未知")
+        fee = Decimal(event["fee"])
+        require(fee >= 0, "费用或划转金额无效")
         return {
             "gross": Decimal(event["gross"]),
-            event["liquidity"].lower(): Decimal(event["fee"]),
+            event["liquidity"].lower(): fee,
         }
     if kind in ("funding", "topup"):
         return {kind: Decimal(event["amount"])}
@@ -285,6 +286,7 @@ def _activity(
         pnl = _closed_pnl(event, changes, net)
         if event["ts"] <= begin:
             continue
+        require(event["kind"] != "transfer_failed", "资金划转失败")
         first = event["sequence"] if first is None else first
         last = event["sequence"]
         counts[event["kind"]] += 1
@@ -314,8 +316,8 @@ def _summary(binding: Record, day: date, run: Path, provenance: Record) -> Recor
     end = begin + 1440 * MINUTE
     require(info["warmup"] <= begin and info["end"] >= end, "研究区间未覆盖目标日")
     folder = run / spec["path_id"]
-    require((folder / "terminal.json").stat().st_size, "缺少结束快照")
-    audits = json.loads((folder / "metrics.json").read_bytes())
+    require(parse_record((folder / "terminal.json").read_bytes()), "缺少结束快照")
+    audits = parse_record((folder / "metrics.json").read_bytes())
     require(
         Decimal(audits["development"]["initial"]) == Decimal(spec["capital"]),
         "初始分配未核实",
@@ -350,7 +352,7 @@ def _seal(run: Path, binding: Record, day: date, validation: Path) -> Record:
         "来源或冻结策略不符",
     )
     raw = validation.read_bytes()
-    proof = json.loads(raw)
+    proof = parse_record(raw)
     require(
         hashlib.sha256(raw).hexdigest() == info["validation"]
         and proof["status"] == "passed"
@@ -427,7 +429,7 @@ def register(
     try:
         _commit(target, receipt)
     except FileExistsError:
-        require(json.loads(target.read_bytes()) == receipt, "结束登记冲突")
+        require(parse_record(target.read_bytes()) == receipt, "结束登记冲突")
     # The first visible descriptor must already have an upstream receipt.
     if bind_path is not None:
         _publish_binding(root, binding)
@@ -453,7 +455,7 @@ def _registered(binding: Record, day: date, registry: Path, run_id: str | None) 
         candidates = [path for path in candidates if path.stem == selected]
     require(candidates, "未收到成功结束登记")
     require(len(candidates) == 1, "存在多个候选运行")
-    receipt = json.loads(candidates[0].read_bytes())
+    receipt = parse_record(candidates[0].read_bytes())
     run = Path(receipt["run"])
     require(
         run.name == candidates[0].stem
@@ -517,7 +519,7 @@ def publish(
         with localcontext() as ctx:
             ctx.prec = 96
             summary = _summary(binding, day, run, provenance)
-            reconcile(summary)
+            validate_metrics(summary)
     except (
         OSError,
         EOFError,

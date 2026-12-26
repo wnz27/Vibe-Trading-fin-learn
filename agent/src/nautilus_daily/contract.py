@@ -181,6 +181,7 @@ GAPS = (
     "分钟财富不平",
     "缺少期初或完整分钟账本",
     "成交费用类型未知",
+    "费用或划转金额无效",
     "来源或冻结策略不符",
     "研究区间未覆盖目标日",
     "缺少结束快照",
@@ -404,6 +405,11 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
         type(data["minute_count"]) is int and data["minute_count"] == 1440,
         "分钟覆盖不足",
     )
+    validate_metrics(data)
+
+
+def validate_metrics(data: Record) -> None:
+    """Reject invalid daily totals before publication and again on receipt."""
     _validate_activity(data)
     _validate_balances(data)
     _validate_flows(data)
@@ -416,6 +422,17 @@ def validate(data: Record, binding: Record, day: date, revision: int) -> None:
 def _unique(pairs: list[tuple[str, Any]]) -> Record:
     result = dict(pairs)
     require(len(result) == len(pairs), "JSON 字段重复")
+    return result
+
+
+def parse_record(raw: bytes | str) -> Record:
+    """Require an unambiguous JSON object at both ends of the handoff."""
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        result = json.loads(text, object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise Invalid("摘要 JSON 解析失败") from None
+    require(isinstance(result, dict), "摘要须为 JSON 对象")
     return result
 
 
@@ -442,14 +459,7 @@ def _read(fd: int, name: str) -> Record:
             stat.S_ISREG(info.st_mode) and info.st_size <= 65536,
             "摘要文件类型或大小无效",
         )
-        try:
-            result = json.loads(
-                os.read(source, 65537).decode("utf-8"), object_pairs_hook=_unique
-            )
-        except (ValueError, RecursionError):
-            raise Invalid("摘要 JSON 解析失败") from None
-        require(isinstance(result, dict), "摘要须为 JSON 对象")
-        return result
+        return parse_record(os.read(source, 65537))
 
 
 def read_binding(root: Path, series: str) -> Record:

@@ -86,6 +86,59 @@ def test_nonfinite_position_does_not_turn_closed_trade_into_no_sample(replay):
     assert result["status"] == "gap" and result["closed"] is None
 
 
+def test_later_minute_cannot_hide_a_duplicate_day_close(replay):
+    root, run = replay
+    ledger = run / PATH / "wealth.csv.gz"
+    rows = gzip.decompress(ledger.read_bytes()).splitlines(keepends=True)
+    rows.insert(1442, rows[1440])
+    ledger.write_bytes(gzip.compress(b"".join(rows)))
+    result = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert result["status"] == "gap" and result["wealth_delta"] is None
+    assert result["gap_start"] == result["gap_end"] == result["period_end"]
+
+
+def test_failed_transfer_only_blocks_attribution_on_its_own_day(replay):
+    root, run = replay
+    change_event(run, 648, kind="transfer_failed")
+    path = run / PATH / "metrics.json"
+    metrics = json.loads(path.read_bytes())
+    counts = metrics["development"]["counts"]
+    counts["quote"] -= 1
+    counts["transfer_failed"] = 1
+    write(path, metrics)
+    first = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert first["gaps"] == ["资金划转失败"]
+    second = json.loads(publish(root, SERIES, FIRST + timedelta(days=1), run=run).read_bytes())
+    assert second["wealth_delta"] == "2781.40939485" and second["win_rate"] == "1"
+
+
+@pytest.mark.parametrize("damage", ["terminal", "duplicate_key", "negative_fee", "precision"])
+def test_invalid_source_cannot_escape_gap_handling(replay, damage):
+    root, run = replay
+    if damage == "terminal":
+        (run / PATH / "terminal.json").write_text('{"net":')
+    elif damage == "duplicate_key":
+        trace = run / PATH / "events.jsonl"
+        trace.write_text(trace.read_text().replace('"fee": "7"', '"fee": "0", "fee": "7"', 1))
+    elif damage == "negative_fee":
+        # Offsetting the cost on another fill still balances the daily ledger.
+        change_event(run, 601, fee="-1")
+        change_event(run, 603, fee="15")
+    else:
+        change_event(run, 601, fee="7." + "0" * 48 + "1")
+        change_event(run, 603, gross="0." + "0" * 48 + "1")
+    gap = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert gap["status"] == "gap" and gap["wealth_delta"] is None
+
+
+def test_zero_fee_fill_still_counts_toward_activity(replay):
+    root, run = replay
+    change_event(run, 601, fee="0")
+    change_event(run, 603, fee="14")
+    day = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert day["fills"] == 3 and day["maker"] == "20.6692493"
+
+
 def test_binding_retries_are_idempotent_without_allowing_source_changes(replay):
     root, run = replay
     existing = json.loads((root / SERIES / "series.json").read_bytes())
