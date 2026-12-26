@@ -81,6 +81,11 @@ def test_receipt_recovery_keeps_original_despite_template_update(review, monkeyp
     (original,) = store.list_notes(job.project_id)
     render = report.render
     monkeypatch.setattr(report, "render", lambda binding, entry: render(binding, entry) + "\nNew layout")
+
+    def read_only(**kwargs):
+        raise OSError("project storage no longer accepts new notes")
+
+    monkeypatch.setattr(store, "save_note", read_only)
     recovered = replay_day(job.id, FIRST)
     assert recovered["project_revision"] == original.filed_reference
     assert len(store.list_notes(job.project_id)) == 1
@@ -262,7 +267,7 @@ def test_unreadable_summary_files_a_gap_without_contacting_model(review, monkeyp
     assert "补报" in note.content and "净变动" not in note.content
 
 
-@pytest.mark.parametrize("fault", ["previous", "truncated"])
+@pytest.mark.parametrize("fault", ["previous", "truncated", "wrong_evidence"])
 def test_wrong_revision_returned_during_correction_must_not_count_as_success(review, monkeypatch, fault):
     store, job, path = review
     first = replay_day(job.id, FIRST)
@@ -275,12 +280,46 @@ def test_wrong_revision_returned_during_correction_must_not_count_as_success(rev
     def wrong_result(**kwargs):
         if fault == "previous":
             return note, False
-        kwargs["content"] = kwargs["content"][:100]
+        if fault == "truncated":
+            kwargs["content"] = kwargs["content"][:100]
+        else:
+            kwargs["evidence"] = list(note.evidence)
         return save(**kwargs)
 
     monkeypatch.setattr(store, "save_note", wrong_result)
     rejected = replay_day(job.id, FIRST)
     assert rejected["outcome"] == "failed" and "project_revision" not in rejected
+    if fault != "previous":
+        monkeypatch.setattr(store, "save_note", save)
+        retry = replay_day(job.id, FIRST)
+        assert retry["outcome"] == "failed" and "project_revision" not in retry
+        assert len(store.revisions(note.note_id)) == 2
+
+
+@pytest.mark.parametrize("mismatch", ["research_date", "job", "project_id"])
+def test_recovery_rejects_misplaced_pending_report(review, monkeypatch, tmp_path, mismatch):
+    from datetime import timedelta
+
+    store, job, _ = review
+    with monkeypatch.context() as fault:
+        def interrupted(**kwargs):
+            raise OSError("filing interrupted")
+
+        fault.setattr(store, "save_note", interrupted)
+        assert replay_day(job.id, FIRST)["outcome"] == "failed"
+    directory = tmp_path / "home" / "scheduled_research" / "nautilus" / job.id
+    path = directory / f"{FIRST}.json"
+    if mismatch == "research_date":
+        day = FIRST + timedelta(days=1)
+        path.rename(directory / f"{day}.json")
+    else:
+        day = FIRST
+        state = json.loads(path.read_bytes())
+        state["pending"][mismatch] = "other"
+        write(path, state)
+    result = replay_day(job.id, day)
+    assert result["outcome"] == "failed" and "project_revision" not in result
+    assert not store.list_notes(job.project_id)
 
 
 def test_supplement_requires_matching_project_and_facts_receipt(review, monkeypatch, tmp_path):

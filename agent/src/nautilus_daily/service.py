@@ -226,16 +226,8 @@ def _directory(job: ScheduledResearchJob) -> Path:
     return get_runtime_root() / "scheduled_research" / "nautilus" / job.id
 
 
-def _recover_filing(pid: str, run_id: str) -> str | None:
-    for prior in _archived_reviews(pid):
-        if prior.run_id == run_id:
-            require(get_store().verify_revision(prior), "归档内容校验失败")
-            return prior.filed_reference
-    return None
-
-
 def _file(
-    job: ScheduledResearchJob, entry: report.ReviewEntry, *, recovering: bool
+    job: ScheduledResearchJob, entry: report.ReviewEntry, text: str, *, recovering: bool
 ) -> str:
     store = get_store()
     pid = job.config["project_id"]
@@ -256,9 +248,10 @@ def _file(
     )
     with store._project_lock(pid):
         _check(job)
-        if recovering and (reference := _recover_filing(pid, run_id)):
-            return reference
-        text = report.render(binding, entry)
+        if recovering:
+            for prior in _archived_reviews(pid):
+                if prior.run_id == run_id:
+                    return _verified_reference(prior, run_id, text, evidence)
         note, _ = store.save_note(
             content=text,
             project_id=pid,
@@ -276,15 +269,16 @@ def _file(
             verification_status="unverified",
             completeness="partial" if entry["outcome"] != "review" else "complete",
         )
-        return _verified_reference(note, run_id, text)
+        return _verified_reference(note, run_id, text, evidence)
 
 
-def _verified_reference(note: NoteRevision, run_id: str, text: str) -> str:
+def _verified_reference(note: NoteRevision, run_id: str, text: str, evidence: Record) -> str:
     reference = note.filed_reference
     require(
         reference
         and note.run_id == run_id
         and note.content == text
+        and note.evidence == (evidence,)
         and get_store().verify_revision(note),
         "归档内容校验失败",
     )
@@ -424,6 +418,15 @@ def _restore_binding(state: Record, binding: Record) -> None:
         state["binding"] = binding
 
 
+def _check_receipt(job: ScheduledResearchJob, day: date, entry: Record) -> None:
+    require(
+        entry["job"] == job.id
+        and entry["project_id"] == job.project_id
+        and entry["research_date"] == str(day),
+        "归档任务、项目或研究日不一致",
+    )
+
+
 def _review(
     job: ScheduledResearchJob,
     day: date,
@@ -442,17 +445,31 @@ def _review(
     )
     _restore_binding(state, binding)
     history = state["history"]
+    for entry in history:
+        _check_receipt(job, day, entry)
     last = history[-1] if history else {}
     if "active" in state:
         last = next(h for h in reversed(history) if h["fingerprint"] == state["active"])
     fresh = "pending" not in state
-    if fresh:
+    if not fresh:
+        _check_receipt(job, day, state["pending"])
+    else:
         result = _begin_review(job, day, now, manual, supplement, state, last)
         if result is not None:
             if "project_revision" in result:
                 write_atomic(path, json.dumps(state))
             return result
     return _finish_review(job, path, state, last, receipt, fresh)
+
+
+def _stage_report(path: Path, state: Record) -> str:
+    """Keep the original Markdown until receipt recovery no longer needs it."""
+    if "pending_text" not in state:
+        entry = state["pending"]
+        entry["generated_at"] = entry["generated_at"] or datetime.now(timezone.utc).isoformat()
+        state["pending_text"] = report.render(state["binding"], entry)
+        write_atomic(path, json.dumps(state))
+    return state.pop("pending_text")
 
 
 def _finish_review(
@@ -483,10 +500,8 @@ def _finish_review(
         state.pop("pending")
         write_atomic(path, json.dumps(state))
         return dict(last, error=entry["error"])
-    if not entry["generated_at"]:
-        entry["generated_at"] = datetime.now(timezone.utc).isoformat()
-    write_atomic(path, json.dumps(state))
-    entry["project_revision"] = _file(job, entry, recovering=not fresh)
+    text = _stage_report(path, state)
+    entry["project_revision"] = _file(job, entry, text, recovering=not fresh)
     state["history"].append(entry)
     state.pop("pending")
     state.pop("active", None)
