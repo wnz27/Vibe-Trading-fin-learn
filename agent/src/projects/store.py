@@ -211,13 +211,10 @@ def _refuse_secret(label: str, text: str) -> None:
         raise ProjectRefused(f"{label} looks like it contains a {kind}; it was not saved")
 
 
-def _check_note_secrets(text: str, evidence: list[dict], prior_filing: str | None) -> None:
-    """Distinguish verified local references from card-like digit runs in hex IDs."""
+def _check_note_secrets(text: str, evidence: list[dict]) -> None:
+    """Distinguish a verified inbox receipt from a card-like digit run in its hex ID."""
     raw = f"{text}\n{canonical_json(evidence)}"
     kind = find_sensitive(raw)
-    if kind == "card number" and prior_filing:
-        # save_note checked this exact reference against the intact revision history.
-        kind = find_sensitive(raw.replace(prior_filing, "[prior filing]"))
     if kind == "card number" and len(evidence) == 1 and evidence[0].get("kind") == "investigation":
         from src.scheduling.inbox import receipt_status
 
@@ -1323,7 +1320,7 @@ class ProjectStore:
                 decode_financial_facts(content)
             elif schema is not None:
                 raise ValueError(f"unknown note schema: {schema!r}")
-            _check_note_secrets(f"{subject}\n{universe}\n{content}", evidence, prior_filing)
+            _check_note_secrets(f"{subject}\n{universe}\n{content}", evidence)
             provenance = {
                 "subject": subject,
                 "universe": universe,

@@ -409,8 +409,6 @@ class ScheduledRunResponse(BaseModel):
     paused: bool = False
     execution_result: Optional[str] = None
     run_history: list[dict[str, Any]] = Field(default_factory=list)
-    nautilus: bool = False
-    premarket: bool = False
 
     id: str
     prompt: str
@@ -498,8 +496,6 @@ def _job_to_response(job: ScheduledResearchJob) -> "ScheduledRunResponse":
     return ScheduledRunResponse(
         **payload,
         revision=_job_revision(job),
-        nautilus=job.is_nautilus_review,
-        premarket=job.is_premarket,
         last_verdict=last_verdict,
         delivery_status=delivery.get("status", "none"),
         delivery_error=delivery.get("error"),
@@ -564,11 +560,7 @@ def register_scheduled_routes(
         require_auth = host.require_auth
 
     from src.api.automation_routes import register_automation_routes
-    from src.api.nautilus_routes import register as register_nautilus
-    from src.api.premarket_routes import register as register_premarket
 
-    register_nautilus(app, require_auth)
-    register_premarket(app, require_auth, ScheduledRunResponse, _job_to_response)
     register_automation_routes(app, require_auth, _get_scheduled_research_store, _job_to_response)
     # --- Routes ---
 
@@ -684,8 +676,6 @@ def register_scheduled_routes(
                 status_code=404, detail=f"scheduled run {job_id} not found"
             )
         guard_system_job_mutation(job.id, job.source_type)
-        if job.is_local_review:
-            raise HTTPException(409, "本地研究绑定不可更改，请删除任务后重新绑定")
         _check_revision(job, revision)
         if job.status == JobStatus.RUNNING or active_briefing(job):
             raise HTTPException(

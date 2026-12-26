@@ -1,7 +1,5 @@
 import { ResearchObject } from "@/components/ui/ResearchObject";
 import type { Target } from "@/components/settings/NotificationPanel";
-import { NautilusRecovery, NautilusSetup } from "./NautilusDaily";
-import { PremarketSetup } from "./Premarket";
 import { TaskInbox } from "./TaskInbox";
 import { AutomationPanel, ResearchControls } from "./AutomationPanel";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -578,13 +576,6 @@ export function Scheduled() {
             )}
           </select>
           <p className={hintClass}>{t("scheduled.projectHint")}</p>
-          {projectId && !editingId && <PremarketSetup key={projectId} projectId={projectId} refresh={refresh} />}
-          {projectId && !editingId && (
-            <details className="space-y-2 rounded-md border p-3">
-              <summary className="cursor-pointer text-sm font-medium">{t("scheduled.nautilus.title")}</summary>
-              <NautilusSetup key={projectId} projectId={projectId} refresh={refresh} />
-            </details>
-          )}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -810,7 +801,6 @@ export function Scheduled() {
             {runs.map((run) => {
               const status = statusLabel(run);
               const active = run.status === "running" || run.delivery_status === "sending";
-              const isLocalReview = run.nautilus || run.premarket;
               const latest = run.run_history?.[0];
               const zone = displayZone(run);
               return (
@@ -823,9 +813,7 @@ export function Scheduled() {
                       {run.title && <span className="font-semibold">{run.title}</span>}
                       <span className="font-medium">{cadenceLabel(run)}</span>
                       <span className={hintClass}>{zone}</span>
-                      {(!latest?.outcome || run.paused || run.status !== "completed") && (
-                        <StatusPill label={status.label} tone={status.tone} />
-                      )}
+                      <StatusPill label={status.label} tone={status.tone} />
                     </div>
                     <p className="line-clamp-2 break-words text-sm text-muted-foreground">{run.prompt}</p>
                     <p className={hintClass}>
@@ -853,15 +841,6 @@ export function Scheduled() {
                         >
                           {projects.find((project) => project.project_id === run.project_id)?.name ?? run.project_id}
                         </Link>
-                      </p>
-                    )}
-                    {run.nautilus && !active && <NautilusRecovery id={run.id} refresh={refresh} canExplain={Boolean(run.config.model)} />}
-                    {latest?.outcome && (
-                      <p className="flex flex-wrap items-center gap-2 text-sm">
-                        {latest.research_date}
-                        <StatusPill label={t(`scheduled.nautilus.${latest.outcome}`)}
-                          tone={latest.outcome === "review" ? "success" : latest.outcome === "failed" ? "danger" : "warning"} />
-                        {latest.error}
                       </p>
                     )}
                     {latest?.project_attachment_failed && (
@@ -929,9 +908,7 @@ export function Scheduled() {
                                 {formatInZone(entry.at, zone, locale)}
                               </Link>
                             ) : formatInZone(entry.at, zone, locale)}
-                            <span>{entry.outcome ? [entry.research_date, t(`scheduled.nautilus.${entry.outcome}`),
-                              entry.input_revision && "r" + entry.input_revision, entry.error].filter(Boolean).join(" · ") :
-                              entry.result === "queued" ? t("automation.queued") :
+                            <span>{entry.result === "queued" ? t("automation.queued") :
                               entry.result === "completed" ? t("scheduled.statusCompleted") : t("scheduled.statusFailed")}</span>
                             {entry.project_attachment_failed && index > 0 && <span>{t("scheduled.filing.unattached")}</span>}
                             {entry.project_filing && index > 0 && <span>{t(`scheduled.filing.${entry.project_filing}`)}</span>}
@@ -948,12 +925,8 @@ export function Scheduled() {
                     )}
                   </div>
                   {run.source_type!=="system"&&<div className="flex flex-wrap items-center gap-1.5">
-                    {!active && !(run.nautilus && run.config.next_run === null) && !["expired", "cancelled"].includes(run.status) && (
-                      <ResearchControls id={run.id} revision={run.revision}
-                        paused={run.paused || (isLocalReview && run.status === "failed")}
-                        failed={!isLocalReview && run.status === "failed"} refresh={refresh} />
-                    )}
-                    {!isLocalReview && <button
+                    {!active && !["expired", "cancelled"].includes(run.status) && <ResearchControls id={run.id} revision={run.revision} paused={run.paused} failed={run.status==="failed"} refresh={refresh} />}
+                    <button
                       type="button"
                       onClick={() => beginEdit(run)}
                       disabled={active}
@@ -967,7 +940,7 @@ export function Scheduled() {
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden />
                       {t("scheduled.edit")}
-                    </button>}
+                    </button>
                     {pendingDelete?.id === run.id && pendingDelete.revision === run.revision ? (
                       <>
                         {/* Cancel first so an accidental double-click disarms instead of destroying. */}

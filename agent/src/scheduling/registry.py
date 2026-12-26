@@ -144,24 +144,6 @@ def is_registered(name: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _nautilus_daily(job=None, now_ms: int | None = None) -> None:
-    """Run only with the supervisor's persisted job and clock."""
-    from src.nautilus_daily.service import scheduled
-
-    if job is None or now_ms is None:
-        raise ValueError("Missing scheduled research job")
-    scheduled(job, now_ms)
-
-
-def _premarket_daily(job=None, now_ms: int | None = None) -> None:
-    """File the local snapshot for the original morning cutoff."""
-    from src.premarket.schedule import scheduled
-
-    if job is None or now_ms is None:
-        raise ValueError("Missing scheduled research job")
-    scheduled(job, now_ms)
-
-
 def _br_data_run_sync() -> None:
     """Run one Brazilian official-dataset sync (deferred domain import).
 
@@ -194,6 +176,4 @@ def _br_data_run_sync() -> None:
 # ---------------------------------------------------------------------------
 _INTERNAL_CALLABLES: dict[str, InternalRunnable] = {
     "br_data.run_sync": _br_data_run_sync,
-    "nautilus.daily": _nautilus_daily,
-    "premarket.daily": _premarket_daily,
 }
