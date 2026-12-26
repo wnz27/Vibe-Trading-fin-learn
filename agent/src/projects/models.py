@@ -296,6 +296,22 @@ class NoteRevision:
     review_links: list[ReviewLink] | None = None
 
     @property
+    def is_nautilus_review(self) -> bool:
+        """Recognize local daily filings by their run and evidence together."""
+        return bool(
+            self.run_id and self.run_id.startswith("nautilus_") and len(self.evidence) == 1
+            and isinstance(self.evidence[0], dict) and self.evidence[0].get("kind") == "nautilus_daily"
+        )
+
+    @property
+    def is_premarket(self) -> bool:
+        """Require both a scheduled run and matching morning brief evidence."""
+        return bool(
+            self.run_id and self.run_id.startswith("premarket_") and len(self.evidence) == 1
+            and isinstance(self.evidence[0], dict) and self.evidence[0].get("kind") == "premarket"
+        )
+
+    @property
     def filed_reference(self) -> str | None:
         """Identify one scheduled review or owner investigation note for integrity checks.
 
@@ -307,7 +323,8 @@ class NoteRevision:
             and isinstance(self.evidence[0], dict) and self.evidence[0].get("kind") == "investigation"
             and self.evidence[0].get("receipt_sha256")
         )
-        if self.legacy_provenance or not (investigation or self.review_links is not None and self.session_id):
+        scheduled = self.review_links is not None and (self.session_id or self.is_nautilus_review or self.is_premarket)
+        if self.legacy_provenance or not (investigation or scheduled):
             return None
         return f"{self.revision_id}@{self.identity_hash}"
 

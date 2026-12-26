@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Callable, Optional
 
 from src.scheduled_research.models import JobStatus, ScheduledResearchJob
@@ -134,6 +135,8 @@ class InternalRunSupervisor:
         """
         try:
             runnable = self.resolve(job)
+            if job.is_local_review:
+                runnable = partial(runnable, job, now_ms)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

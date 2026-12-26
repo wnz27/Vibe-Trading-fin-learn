@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Scheduled } from "@/pages/Scheduled";
@@ -131,6 +132,40 @@ beforeEach(() => {
 });
 
 describe("Scheduled page", () => {
+  it("does not submit an ordinary scheduled prompt when entering a Nautilus series", async () => {
+    const user = userEvent.setup();
+    mocked.listProjects.mockResolvedValue({ projects: [{ project_id: "btc", name: "BTC", status: "active" }] });
+    render(<Scheduled />, { wrapper: MemoryRouter });
+    await user.type(screen.getByLabelText("Research prompt"), "Review the project");
+    await user.selectOptions(screen.getByLabelText("Research project (optional)"), await screen.findByRole("option", { name: "BTC" }));
+    await user.click(screen.getByText("NautilusTrader daily review"));
+    await user.type(screen.getByLabelText("Research series"), "btc-lab{Enter}");
+    expect(mocked.createScheduledRun).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Research series")).toHaveValue("btc-lab");
+  });
+
+  it("offers resume on a failed Nautilus task instead of its unsupported generic retry", async () => {
+    mocked.listScheduledRuns.mockResolvedValue([run({ nautilus: true, status: "failed" })]);
+    render(<Scheduled />, { wrapper: MemoryRouter });
+    const row = await screen.findByRole("listitem");
+    expect(within(row).getByRole("button", { name: "Resume" })).toBeVisible();
+  });
+
+  it.each([
+    ["gap", "Data gap"],
+    ["facts", "Facts only"],
+    ["failed", "Filing failed"],
+  ] as const)("distinguishes a Nautilus %s result from a successful review", async (outcome, label) => {
+    mocked.listScheduledRuns.mockResolvedValue([run({
+      nautilus: true, status: "completed", execution_result: "completed",
+      run_history: [{ at: 123, result: "completed", outcome, research_date: "2025-04-08", session_id: null, tokens: null }],
+    })]);
+    render(<Scheduled />, { wrapper: MemoryRouter });
+    const row = await screen.findByRole("listitem");
+    expect(within(row).getByText(label)).toBeVisible();
+    expect(within(row).queryByText("Completed")).not.toBeInTheDocument();
+  });
+
   it("focuses the exact scheduled job linked from a notification", async () => {
     mocked.listScheduledRuns.mockResolvedValue([run({ id: "another" }), run()]);
     render(<MemoryRouter initialEntries={["/scheduled?job=auckland-scan&created=1780000000000"]}><Scheduled /></MemoryRouter>);

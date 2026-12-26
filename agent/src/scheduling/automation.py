@@ -221,7 +221,7 @@ def change_research(store, key, action, *, expected_revision=None):
         not job or job.id != key
         or not is_safe_job_id(key)
         or job.source_type == "system"
-        or job.executor_kind != "prompt"
+        or (job.executor_kind != "prompt" and not job.is_local_review)
         or action not in ("pause", "resume", "retry")
     ):
         raise ValueError("invalid_action")
@@ -233,6 +233,22 @@ def change_research(store, key, action, *, expected_revision=None):
     ):
         raise ValueError("inactive_or_busy")
     now = int(_now() * 1000)
+    if job.is_premarket and action == "retry":
+        raise ValueError("Resume the scheduled morning brief instead")
+    if job.is_premarket and job.paused == (action == "pause") and job.status != JobStatus.FAILED:
+        return job
+    if job.is_nautilus_review:
+        if job.config["binding"]["mode"] == "diagnostic" or action == "retry":
+            raise ValueError("Use the explicit research date for backfill")
+        if job.paused != (action == "pause"):
+            pauses = job.config.setdefault("pauses", [])
+            if job.paused:
+                pauses[-1][1] = now
+            else:
+                pauses.append([now, None])
+        elif job.status != JobStatus.FAILED:
+            # Repeating resume must preserve a due day or a pending read retry.
+            return job
     job.paused = action == "pause"
     if not job.paused:
         job.status = JobStatus.PENDING

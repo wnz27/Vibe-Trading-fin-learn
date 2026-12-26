@@ -1454,7 +1454,11 @@ export interface VerdictRecord {
   previous: VerdictRecord | null;
 }
 
+export type NautilusOutcome = "review" | "gap" | "facts" | "waiting" | "failed";
+
 export interface ScheduledRun {
+  nautilus?: boolean;
+  premarket?: boolean;
   revision: string;
   paused?: boolean;
   execution_result?: string | null;
@@ -1464,6 +1468,10 @@ export interface ScheduledRun {
     session_id: string | null;
     tokens: number | null;
     project_attachment_failed?: boolean;
+    research_date?: string;
+    outcome?: NautilusOutcome;
+    error?: string;
+    input_revision?: number;
     project_filing?: "pending" | "filed" | "failed" | "cancelled";
     filed_project_id?: string;
     project_revision?: string;
