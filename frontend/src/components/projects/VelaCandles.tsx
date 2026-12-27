@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OHLCV, Vela } from "@luxalgo/vela";
-import { compareBars, fields, utc, type LinkedEvidence, type Reading } from "@/lib/evidence";
+import { compareBars, fields, utc, type ChartView, type Reading } from "@/lib/evidence";
 
 const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 21 });
 
@@ -14,8 +14,8 @@ function reading(bar: OHLCV): Reading {
 }
 
 type Props = {
-  view: LinkedEvidence;
-  page: LinkedEvidence["bars"];
+  view: ChartView;
+  page: ChartView["bars"];
   first: number;
   compareCursor: (index: number, candle: Reading) => void;
   selection: { index: number; missing: boolean };

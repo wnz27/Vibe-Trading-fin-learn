@@ -1,0 +1,464 @@
+"""Public P3 report, ledger and reproduction gates. All inputs synthetic."""
+
+from decimal import Decimal
+
+import pytest
+
+from src.experiments.metrics import compare
+
+SYMBOL = "BTC-USDT-SWAP.OKX"
+MINUTE = 60_000
+CONFIRM = 5 * 60 * MINUTE
+END = 8 * 60 * MINUTE
+SIGNAL = f"{SYMBOL}:long:{CONFIRM}"
+
+
+def _path(arm: str) -> dict:
+    events: list[dict] = []
+
+    def emit(kind, when, **values):
+        events.append(
+            dict(
+                sequence=len(events) + 1,
+                time=when,
+                kind=kind,
+                signal_id=SIGNAL,
+                **values,
+            )
+        )
+
+    passive = arm == "A"
+    emit("signal", CONFIRM, direction="long", price="100", atr="6.6")
+    emit("quote", CONFIRM + 500, bid="100", ask="101")
+    emit(
+        "plan",
+        CONFIRM + 500,
+        tiers=3 if passive else 1,
+        budget="3030",
+        unused="60" if passive else "0",
+    )
+    for i, price in enumerate(["100", "99", "98"] if passive else ["101"], 1):
+        emit(
+            "submit",
+            CONFIRM + 500,
+            order_id=f"o{i}",
+            leg="entry",
+            tier=i,
+            quantity="10" if passive else "30",
+            price=price,
+        )
+    for i in (1, 2, 3) if passive else (1,):
+        emit("arrive", CONFIRM + 700, order_id=f"o{i}")
+    trades = (
+        [
+            (1, "100", "4", "0", "4", "0.056"),
+            (1, "100", "6", "4", "10", "0.084"),
+            (2, "99", "6", "10", "16", "0.08316"),
+        ]
+        if passive
+        else [
+            (1, "101", "12", "0", "12", "0.4848"),
+            (1, "101", "18", "12", "30", "0.7272"),
+        ]
+    )
+    for index, (i, price, quantity, before, after, fee) in enumerate(trades):
+        emit(
+            "fill",
+            CONFIRM + 2 * MINUTE,
+            order_id=f"o{i}",
+            leg="entry",
+            tier=i,
+            trade_id=f"t{index+1}",
+            role="maker" if passive else "taker",
+            price=price,
+            quantity=quantity,
+            before=before,
+            after=after,
+            fee=fee,
+            gross="0",
+        )
+    if passive:
+        emit("cancel", CONFIRM + 120 * MINUTE + 500, order_id="o2", quantity="4")
+        emit("cancel", CONFIRM + 120 * MINUTE + 500, order_id="o3", quantity="10")
+    position, funding, floating, marked, closing = (
+        ("16", "-0.16", "6", "50005.77684", "50005.61684")
+        if passive
+        else ("30", "-0.30", "-30", "49968.788", "49968.488")
+    )
+    events.append(
+        dict(
+            sequence=len(events) + 1,
+            kind="funding",
+            time=END,
+            position=position,
+            rate="0.0001",
+            mark="100",
+            amount=funding,
+        )
+    )
+    minutes = []
+    for t in range(CONFIRM, END + 1, MINUTE):
+        filled = t >= CONFIRM + 2 * MINUTE
+        minutes.append(
+            dict(
+                time=t,
+                mark="100",
+                position=position if filled else "0",
+                floating=floating if filled else "0",
+                wealth=closing if t == END else marked if filled else "50000",
+            )
+        )
+    return dict(
+        instrument=SYMBOL,
+        arm=arm,
+        start=CONFIRM - MINUTE,
+        end=END,
+        capital="50000",
+        budget="3030",
+        received={k: "0" * 64 for k in ("trade", "mark", "warmup", "book", "funding")},
+        events=events,
+        minutes=minutes,
+        closing=dict(
+            wealth=closing,
+            gross="0",
+            floating=floating,
+            position=position,
+            difference="0",
+        ),
+    )
+
+
+def test_cheaper_but_less_complete_does_not_support_hypothesis() -> None:
+    report = compare(_path("A"), _path("B"))
+    assert report["verdict"] == "本批样本不支持"
+    assert report["included"] == [SIGNAL] and not report["excluded"]
+    a, b, delta = (report["paired"][name] for name in ("A", "B", "delta"))
+    assert (a["filled_orders"], a["submitted"], a["fills"]) == (2, 3, 3)
+    assert (a["tier1_fills"], a["tier1_filled_orders"], a["tier2_quantity"]) == (
+        2,
+        1,
+        "6",
+    )
+    assert (a["tier2_canceled_quantity"], a["tier3_canceled_quantity"]) == ("4", "10")
+    assert (a["quantity"], a["planned"], a["canceled_quantity"]) == ("16", "30", "14")
+    assert (a["maker"], a["taker"], a["notional"], a["fee_per_10000"]) == (
+        "0.22316",
+        "0",
+        "1594",
+        "1.4",
+    )
+    assert (b["filled_orders"], b["submitted"], b["fills"]) == (1, 1, 2)
+    assert (b["maker"], b["taker"], b["notional"], b["fee_per_10000"]) == (
+        "0",
+        "1.212",
+        "3030",
+        "4",
+    )
+    assert (delta["quantity"], delta["fee_per_10000"]) == ("-14", "-2.6")
+    assert round(Decimal(delta["completion"]), 2) == Decimal("-46.67")
+    assert "funding" not in a
+    for arm, expected in (
+        ("A", ("-0.16", "6", "5.61684", "0")),
+        ("B", ("-0.3", "-30", "-31.512", "0")),
+    ):
+        assert (
+            tuple(report["whole"][arm][key] for key in ("funding", "floating", "wealth_delta", "difference"))
+            == expected
+        )
+    assert [(e["arm"], e["reason"]) for e in report["anomalies"]] == [("A", "部分成交后撤余")]
+
+
+def _flat(arm: str, status: str) -> dict:
+    path = _path(arm)
+    path["minutes"] = [dict(m, wealth="50000", position="0", floating="0") for m in path["minutes"]]
+    path["closing"].update(wealth="50000", position="0", floating="0")
+    events = path["events"]
+    if status == "none":
+        path["events"] = []
+    elif status == "skip":
+        path["events"] = [
+            events[0],
+            dict(kind="skip", reason="busy", sequence=2, signal_id=SIGNAL, time=CONFIRM),
+        ]
+    else:
+        submitted = [e for e in events if e["kind"] == "submit"]
+        if status == "downgrade":
+            submitted = submitted[:1]
+            events[2].update(tiers=1, reason="contract_limits", unused="2030")
+        path["events"] = events[:3] + submitted
+        if status != "pending":
+            for e in submitted:
+                path["events"].append(
+                    dict(
+                        sequence=len(path["events"]) + 1,
+                        time=CONFIRM + 700,
+                        kind="reject",
+                        signal_id=SIGNAL,
+                        order_id=e["order_id"],
+                        reason="venue_rejection",
+                    )
+                )
+    return path
+
+
+def test_rejections_stay_in_denominators_but_no_submission_has_no_rate() -> None:
+    empty = compare(_flat("A", "none"), _flat("B", "none"))
+    assert empty["verdict"] == "证据不足"
+    assert empty["whole"]["A"]["fill_rate"] is None
+    rejected = compare(_flat("A", "reject"), _flat("B", "reject"))
+    assert rejected["verdict"] == "证据不足" and rejected["included"] == [SIGNAL]
+    row = rejected["paired"]["A"]
+    assert (row["fill_rate"], row["completion"], row["planned"], row["rejected"]) == (
+        "0",
+        "0",
+        "30",
+        3,
+    )
+    assert row["fee_per_10000"] is None
+    assert {e["reason"] for e in rejected["anomalies"]} == {"拒单"}
+    assert compare(_flat("A", "reject"), _path("B"))["verdict"] == "本批样本不支持"
+
+
+def test_exclusions_stay_visible_in_whole_path() -> None:
+    for status, key, amount in (
+        ("downgrade", "downgraded", 1),
+        ("pending", "pending", 3),
+        ("skip", "skipped", 1),
+    ):
+        report = compare(_flat("A", status), _path("B"))
+        assert report["verdict"] == "证据不足" and report["included"] == []
+        assert report["excluded"][0]["signal_id"] == SIGNAL and report["excluded"][0]["reasons"]
+        assert report["whole"]["A"][key] == amount
+        assert report["paired"]["B"]["submitted"] == 0
+        assert report["whole"]["B"]["submitted"] == 1
+    (anomaly,) = report["anomalies"]
+    assert anomaly["arm"] == "A" and anomaly["reason"] == "同信号单侧跳过"
+    assert (anomaly["first_time"], anomaly["first_sequence"]) == (CONFIRM, 2)
+
+
+def test_only_passive_entry_taking_liquidity_is_unexpected() -> None:
+    a = _path("A")
+    next(e for e in a["events"] if e["kind"] == "fill")["role"] = "taker"
+    report = compare(a, _path("B"))
+    assert [(e["arm"], e["reason"]) for e in report["anomalies"]] == [
+        ("A", "挂单意外吃单"),
+        ("A", "部分成交后撤余"),
+    ]
+    assert report["whole"]["A"]["maker"] == "0.16716"
+    assert report["whole"]["A"]["taker"] == "0.056"
+
+
+def test_equal_wealth_does_not_hide_order_link_or_time_changes() -> None:
+    from copy import deepcopy
+    from src.experiments.metrics import difference
+
+    original = dict(
+        paths={"BTC-A": dict(_path("A"), run_id="original")},
+        comparisons={"BTC": {"included": [SIGNAL]}},
+    )
+    other = deepcopy(original)
+    path = other["paths"]["BTC-A"]
+    path["run_id"] = "new"
+    for event in path["events"]:
+        for key in ("order_id", "trade_id"):
+            if key in event:
+                event[key] = "other-" + event[key]
+    assert difference(original, other) is None
+    fills = [e for e in path["events"] if e["kind"] == "fill"]
+    fills[1]["order_id"] = fills[2]["order_id"]
+    delta = difference(original, other)
+    assert delta and delta["field"] == "order_id"
+    fills[0]["time"] -= 1
+    assert difference(original, other) == dict(
+        path_id="BTC-A",
+        time=CONFIRM + 2 * MINUTE,
+        sequence=10,
+        field="time",
+        original=CONFIRM + 2 * MINUTE,
+        replay=CONFIRM + 2 * MINUTE - 1,
+    )
+    path["minutes"][0]["wealth"] = "49999"
+    delta = difference(original, other)
+    assert delta and (delta["time"], delta["field"], delta["original"]) == (
+        CONFIRM,
+        "wealth",
+        "50000",
+    )
+    delta = difference(original, dict(original, comparisons={"BTC": {"included": []}}))
+    assert delta and delta["field"].startswith("included")
+
+
+def test_verify_rejects_private_or_broken_ledgers_and_disagreed_candidates() -> None:
+    from src.experiments.metrics import verify
+
+    a = _path("A")
+    verify(a)
+    a["minutes"][0]["wealth"] = "49999.99"
+    with pytest.raises(ValueError, match="0.01"):
+        verify(a)
+    a = _path("A")
+    a["closing"]["wealth"] = "50005.39368"
+    with pytest.raises(ValueError, match="0.22316"):
+        verify(a)
+    for corrupt in (
+        lambda a: a.update(user="alice"),
+        lambda a: a["events"][0].update(directory="local"),
+        lambda a: a["events"].pop(1),
+        lambda a: a["events"][1].pop("ask"),
+        lambda a: a["events"][2].update(reason="private"),
+        lambda a: a["events"][0].update(filter_visible_at=END),
+        lambda a: a["minutes"].pop(3),
+        lambda a: a["minutes"][-1].update(mark=None),
+        lambda a: a["events"][-1].update(amount="0.16"),
+        lambda a: a["events"][10].update(order_id="o3"),
+        lambda a: a["events"][9].update(role="unknown"),
+        lambda a: a["events"][9].update(before="1"),
+        lambda a: a["events"][9].update(fee="0"),
+        lambda a: a["events"][9].update(fee="NaN"),
+        lambda a: a["received"].pop("mark"),
+    ):
+        bad = _path("A")
+        corrupt(bad)
+        with pytest.raises(ValueError):
+            verify(bad)
+    with pytest.raises(ValueError):
+        compare(_path("A"), _flat("B", "none"))
+    with pytest.raises(ValueError):
+        compare(_path("A"), dict(_path("B"), budget="3900"))
+    b = _path("B")
+    b["received"]["mark"] = "a" * 64
+    with pytest.raises(ValueError):
+        compare(_path("A"), b)
+
+
+def test_fill_notifications_deduplicate_and_conflicts_block_publication() -> None:
+    a = _path("A")
+    events = a["events"]
+    events.insert(10, events[9].copy())
+    for i, event in enumerate(events, 1):
+        event["sequence"] = i
+    assert compare(a, _path("B"))["whole"]["A"]["fills"] == 3
+    events[10]["quantity"] = "7"
+    with pytest.raises(ValueError):
+        compare(a, _path("B"))
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+def test_both_arms_complete_hold_across_midnight_then_exit(side: str) -> None:
+    # Each side holds 30 units at the UTC boundary, closes at 100 and pays 1.2.
+    # A enters at 99 VWAP, B at 101. Moving cash to reserves has no P&L.
+    expected = {
+        ("A", "long"): ("30", "50029.5842", "50029.2842", "50028.0842"),
+        ("B", "long"): ("-30", "49968.788", "49968.488", "49967.288"),
+        ("A", "short"): ("-30", "49969.5842", "49969.8842", "49968.6842"),
+        ("B", "short"): ("30", "50028.788", "50029.088", "50027.888"),
+    }
+    midnight = 24 * 60 * MINUTE
+    paths = []
+    for arm in ("A", "B"):
+        gross, held, settled, closing = expected[arm, side]
+        position, funding = ("30", "-0.3") if side == "long" else ("-30", "0.3")
+        path = _path(arm)
+        events = [e for e in path["events"] if e["kind"] not in ("cancel", "funding")]
+        sid = f"{SYMBOL}:{side}:{CONFIRM+2*END}"
+        events[0]["direction"] = side
+        for event in events:
+            event.update(signal_id=sid, time=event["time"] + 2 * END)
+        if arm == "A":
+            for i, (e, fee) in enumerate(zip(events[-3:], ("0.14", "0.1386", "0.1372"))):
+                e.update(
+                    order_id=f"o{i+1}",
+                    tier=i + 1,
+                    quantity="10",
+                    price=str(100 - i),
+                    before=str(i * 10),
+                    after=str((i + 1) * 10),
+                    fee=fee,
+                )
+        if side == "short":
+            for e in events:
+                if e["kind"] == "fill":
+                    e.update(before=str(-int(e["before"])), after=str(-int(e["after"])))
+        events.extend(
+            [
+                dict(
+                    kind="funding",
+                    time=midnight,
+                    position=position,
+                    mark="100",
+                    amount=funding,
+                    rate="0.0001",
+                ),
+                dict(kind="transfer", time=midnight, amount="500", reason="withdraw"),
+                dict(
+                    kind="submit",
+                    time=midnight + 1,
+                    signal_id=sid,
+                    leg="exit",
+                    order_id="o4",
+                    quantity="30",
+                ),
+                dict(
+                    kind="fill",
+                    time=midnight + MINUTE,
+                    signal_id=sid,
+                    leg="exit",
+                    order_id="o4",
+                    trade_id="t4",
+                    role="taker",
+                    quantity="30",
+                    price="100",
+                    before=position,
+                    after="0",
+                    fee="1.2",
+                    gross=gross,
+                ),
+            ]
+        )
+        for i, event in enumerate(events, 1):
+            event["sequence"] = i
+        for row in path["minutes"]:
+            row["time"] += 2 * END
+            if row["position"] != "0":
+                row.update(
+                    position=position,
+                    wealth=settled if row["time"] == midnight else held,
+                    floating=gross,
+                )
+        path["minutes"].append(
+            dict(
+                time=midnight + MINUTE,
+                mark="100",
+                position="0",
+                wealth=closing,
+                floating="0",
+            )
+        )
+        path.update(events=events, start=path["start"] + 2 * END, end=midnight + MINUTE)
+        path["closing"].update(position="0", floating="0", gross=gross, wealth=closing)
+        paths.append(path)
+    report = compare(*paths)
+    assert report["verdict"] == "本批配对样本支持"
+    assert report["paired"]["A"]["unused_budget"] == "60"
+    assert Decimal(report["paired"]["A"]["rounding_quantity"]) > 0
+    assert report["paired"]["B"]["rounding_quantity"] == "0"
+    for arm in ("A", "B"):
+        whole = report["whole"][arm]
+        assert (whole["funding"], whole["exit_taker"], whole["difference"]) == (
+            funding,
+            "1.2",
+            "0",
+        )
+        assert "exit_taker" not in report["paired"][arm]
+    # Keep reported wealth and funding flat while hiding a required settlement.
+    from src.experiments.metrics import verify
+
+    for event in path["events"]:
+        if event["kind"] == "funding":
+            event.update(kind="rate", available_at=midnight + 1)
+            for key in ("position", "mark", "amount"):
+                del event[key]
+    path["minutes"][-2]["wealth"] = held
+    path["minutes"][-1]["wealth"] = path["closing"]["wealth"] = str(Decimal(held) - Decimal("1.2"))
+    with pytest.raises(ValueError, match="资金费"):
+        verify(path)

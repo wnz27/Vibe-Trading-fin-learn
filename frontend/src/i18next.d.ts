@@ -7,6 +7,7 @@ declare module "i18next" {
     resources: {
       translation: typeof en;
       evidence: typeof import("./i18n/evidence").evidence;
+      experiments: typeof import("./i18n/experiments").en;
     };
   }
 }

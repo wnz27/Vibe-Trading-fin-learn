@@ -273,8 +273,10 @@ def register_project_routes(app: FastAPI, require_auth: Any, require_write_auth:
         return _reply(_read_tool().execute(action="get", id=project_id))
 
     from src.api.evidence_routes import register_evidence_routes
+    from src.api.experiment_routes import register_experiment_routes
 
     register_evidence_routes(app, require_auth)
+    register_experiment_routes(app, require_auth, require_write_auth)
 
     # -- writes -------------------------------------------------------------------
 

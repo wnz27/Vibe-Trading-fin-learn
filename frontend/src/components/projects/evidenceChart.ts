@@ -1,10 +1,10 @@
 import { Vela, type OHLCV } from "@luxalgo/vela";
 import { registerRendererLayer, timeframeToMs, unregisterRendererLayer } from "@luxalgo/vela/plugin";
-import type { LinkedEvidence } from "@/lib/evidence";
+import type { ChartView } from "@/lib/evidence";
 
 const absent = new Set(["missing", "unconfirmed", "missing_volume", "unknown_availability", "unavailable_at_close"]);
 
-function withGaps(view: LinkedEvidence, data: OHLCV[]) {
+function withGaps(view: ChartView, data: OHLCV[]) {
   // Vela spaces candles by array index. Only reserve slots for reported missing bars,
   // never for a closed exchange, a halt, or a correction already visible at this cutoff.
   if (!data.length || !view.gaps.length) return data;
@@ -21,7 +21,7 @@ function withGaps(view: LinkedEvidence, data: OHLCV[]) {
   return [...slots.values()].sort((a, b) => a.time - b.time);
 }
 
-export function evidenceChart(host: HTMLElement, view: LinkedEvidence, data: OHLCV[], paint: (bars: readonly OHLCV[]) => void) {
+export function evidenceChart(host: HTMLElement, view: ChartView, data: OHLCV[], paint: (bars: readonly OHLCV[]) => void) {
   // External crosshairs don't emit hover events. Read Vela's rendered frame, at full precision.
   // Vela binds the layer at construction. Scope registration to this synchronous mount.
   const id = "vibe-evidence";

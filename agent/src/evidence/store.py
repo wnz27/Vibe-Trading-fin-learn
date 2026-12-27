@@ -148,6 +148,16 @@ class EvidenceStore(Index):
             result.pop("previous")
         return result
 
+    def register_experiment(self, project: str, links: dict, result: dict) -> str:
+        """Publish a verified offline experiment separately from daily simulation receipts."""
+        require(links["version"] == 1 and set(result) == {"strategy", "paths", "comparisons"}, "Invalid experiment")
+        for key, path in result["paths"].items():
+            require(
+                path["path_id"] == key and all(path[k] == links[k] for k in ("run_id", "freeze_id")),
+                "Conflicting experiment path",
+            )
+        return self._publish(project, "experiment", {}, {}, [result], links=links)
+
     def register_run(self, project: str, summary: dict, run: dict) -> str:
         """Bind an exact v1 summary to the verified handoff, independently of Vibe note ids."""
         from .receipts import validate_run

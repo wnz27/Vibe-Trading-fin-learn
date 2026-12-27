@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import { ChartCandlestick, RefreshCw, X } from "lucide-react";
 import { useDialogFocus } from "@/components/command/useDialogFocus";
 import { EvidenceBars } from "./EvidenceBars";
+import { Experiments } from "./Experiments";
+import { instruments } from "@/lib/experiments";
 import { request } from "@/lib/api";
 import { span, utc, type Choice, type Disclosure, type EvidenceResponse, type LinkedEvidence, type Selection } from "@/lib/evidence";
 import "@/i18n/evidence";
@@ -41,10 +43,13 @@ function Revision({ previous, reason, changes }: Pick<Disclosure, "previous" | "
   </p>;
 }
 
-function ResearchDraft({ view }: { view: LinkedEvidence }) {
+function ResearchDraft({ project, view }: { project: string; view: LinkedEvidence }) {
   const { t } = useTranslation(["evidence", "translation"]);
   const { series, instrument, run } = view;
-  if (!view.bars.length || view.gaps.length || view.engine_error || view.engine.length !== view.bars.length) return null;
+  const { filed_reference, snapshot_id, origin, start, end, cutoff } = view;
+  const comparison = instruments.includes(instrument.id) && series.interval === "1m" && series.price_type === "trade" &&
+    <Experiments project={project} source={{ filed_reference, snapshot_id, origin, start, end, cutoff }} />;
+  if (!view.bars.length || view.gaps.length || view.engine_error || view.engine.length !== view.bars.length) return comparison;
   const lines = [
     t("translation:home.periodPrompt", { symbol: instrument.id }),
     [instrument.product, series.interval, series.price_type, series.adjustment, span(view)].join(" · "),
@@ -53,7 +58,7 @@ function ResearchDraft({ view }: { view: LinkedEvidence }) {
   if (run?.series_id && run.inputs.some(input => input.snapshot_id === view.snapshot_id)) {
     lines.push(t("ledger") + " · " + run.series_id);
   }
-  return <Link className={button} to="/" state={{ paperDraft: lines.join("\n") }}>{t("draft")}</Link>;
+  return <>{comparison}<Link className={button} to="/" state={{ paperDraft: lines.join("\n") }}>{t("draft")}</Link></>;
 }
 
 function Disclosures({ events }: { events: Disclosure[] }) {
@@ -115,6 +120,10 @@ function Records({ view, project, close }: { view: LinkedEvidence; project: stri
           {item.filed_reference}
         </Link>} {item.run_id} · {item.purpose} · {span(item)} · {item.snapshot_id}
         {item.cutoff != null && <> · {t("cutoff")} {utc(item.cutoff)}</>}
+        {item.experiment_id && item.revision && item.run_id && <>
+          {" · "}{item.path_id} · {item.report_revision} {item.original_run_id}
+          <Experiments project={project} initial={{ experiment_id: item.experiment_id, revision: item.revision, run_id: item.run_id }} />
+        </>}
       </p>)}
     </section>
     <Disclosures events={view.events} />
@@ -208,7 +217,7 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
             <strong>{view.instrument.id} · {view.series.interval} · {view.series.price_type} · {view.series.adjustment}</strong>
             {!choices.find(item => item.snapshot_id === view.snapshot_id)?.in_run && <strong className="text-warning">{t("outside")}</strong>}
             {!view.run && <span>{t("noRun")}</span>}
-            <ResearchDraft view={view} />
+            <ResearchDraft project={project} view={view} />
           </p>
           <div className="space-y-1 break-all text-xs text-muted-foreground">
             <p>{t("snapshot")} · {view.snapshot_id} · {t("source")} · {view.series.source} · {view.instrument.symbol}</p>

@@ -185,3 +185,24 @@ it("keeps replay diagnostics and the original input visible together", async () 
   expect(first).toHaveTextContent("Original input 100 · Vibe 100.1 · v2 100.2 · Vela —");
   expect(review.getByRole("cell", { name: "100.2" })).toBeVisible();
 });
+
+it("drafts an ETH comparison with its original reference and selected cutoff, then returns to the review", async () => {
+  const instrument = { ...choices[0].instrument, id: "ETH-USDT-SWAP.OKX", venue: "OKX", unit: "ETH" };
+  const snapshot_id = "ETH-1";
+  const selected = { ...choices[0], snapshot_id, instrument, in_run: false };
+  const review = await openReview(url => {
+    if (url.pathname.endsWith("/experiments")) return {
+      choices: [{ instrument: instrument.id, snapshot_id, ...range }], experiments: [],
+    };
+    return { ...view(0), choices: [choices[0], selected],
+      ...(url.searchParams.get("snapshot_id") === snapshot_id ? selected : {}) };
+  });
+  fireEvent.change(await review.findByLabelText("Instrument and snapshot"), { target: { value: snapshot_id } });
+  fireEvent.click(await review.findByRole("button", { name: "Draft offline experiment" }));
+  const draft = within(await screen.findByRole("dialog", { name: "Offline experiments" }));
+  expect(await draft.findByLabelText(instrument.id)).toHaveValue(snapshot_id);
+  expect(draft.getByText(/Original snapshot/)).toHaveTextContent(reference);
+  expect(draft.getByText(/Original snapshot/)).toHaveTextContent("1970-01-01 00:03:00Z");
+  fireEvent.click(draft.getByRole("button", { name: "Close" }));
+  expect(review.getByLabelText("Instrument and snapshot")).toHaveValue("ETH-1");
+});

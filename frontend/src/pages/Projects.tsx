@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { errorText, evidenceFromText, todayIso } from "@/lib/projects";
 import { IdeaPanel } from "@/components/projects/IdeaPanel";
+import { Experiments } from "@/components/projects/Experiments";
 import { NotePanel } from "@/components/projects/NotePanel";
 import { IDEA_KINDS, IDEA_STAGES, LifecycleBadge, StageBadge, StatusBadge } from "@/components/projects/badges";
 
@@ -291,7 +292,8 @@ function ProjectDetailView({ projectId }: { projectId: string }) {
                     <p className="mt-2 max-w-3xl whitespace-pre-wrap text-sm text-muted-foreground">{project.question || t("projects.noQuestion")}</p>
                     <p className="mt-1 font-mono text-[10px] text-muted-foreground">{project.project_id}</p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <Experiments project={projectId} />
                     <button type="button" className={button} onClick={() => { setName(project.name); setQuestion(project.question); setEditing(true); }}>
                       <Pencil className="h-4 w-4" aria-hidden />{t("projects.edit")}
                     </button>

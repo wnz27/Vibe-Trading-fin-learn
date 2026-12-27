@@ -47,10 +47,12 @@ export type LinkedEvidence = Omit<Choice, "in_run"> & Selection & Revision & {
       funding: { time: number; available_at: number; rate: string }[];
     };
   };
-  references: (Period & { snapshot_id: string; filed_reference: string; run_id?: string; purpose: string; cutoff?: number })[];
+  references: (Period & { snapshot_id: string; filed_reference: string; run_id?: string; purpose: string; cutoff?: number;
+    experiment_id?: string; path_id?: string; revision?: number; original_run_id?: string; report_revision?: string })[];
 };
 
 export type EvidenceResponse = LinkedEvidence | { status: "unlinked" | "unavailable"; reason?: string };
+export type ChartView = Pick<LinkedEvidence, "instrument" | "series" | "snapshot_id" | "gaps" | "bars">;
 
 export const fields = ["open", "high", "low", "close", "volume"] as const;
 export type Reading = { time: number; open: string; high: string; low: string; close: string; volume: string | null };

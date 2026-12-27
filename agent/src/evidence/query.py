@@ -52,8 +52,43 @@ def references(store: EvidenceStore, project: str, key: str, start: int, end: in
     """Resolve exact current-project revisions, never deriving a report from its date."""
     data = store.get(project, key)
     result: list[dict] = []
-    for receipt in store.find(project, link={"inputs": [{"snapshot_id": key}]}):
+    matches = store.find(project, link={"inputs": [{"snapshot_id": key}]})
+    citations = store.find(project, kind="experiment", link={"citations": [{"snapshot_id": key}]})
+    for receipt in {m["id"]: m for m in matches + citations}.values():
         links = receipt["links"]
+        if receipt["kind"] == "experiment":
+            report = get_store().get_revision(links["report_revision"])
+            require(
+                report and report.project_id == project and report.identity_hash == links["report_hash"],
+                "Invalid experiment revision",
+            )
+            extra = {
+                k: links[k]
+                for k in (
+                    "experiment_id",
+                    "revision",
+                    "run_id",
+                    "freeze_id",
+                    "original_run_id",
+                    "report_revision",
+                    "cutoff",
+                )
+            }
+            for item in links["inputs"] + links["citations"]:
+                if item["snapshot_id"] == key and item["start"] < end and start < item["end"]:
+                    result.extend(
+                        dict(
+                            snapshot_id=key,
+                            purpose=item["purpose"],
+                            start=item["start"],
+                            end=item["end"],
+                            filed_reference=links["source_reference"],
+                            path_id=path,
+                            **extra,
+                        )
+                        for path in item.get("paths", [""])
+                    )
+            continue
         spans = [s for s in _intervals(store, data, links) if s["start"] < end and start < s["end"]]
         if not spans:
             continue
@@ -200,7 +235,8 @@ def _selection(store: EvidenceStore, project: str, receipt: dict, view: dict, ch
     return view
 
 
-def _receipt(store: EvidenceStore, note: NoteRevision) -> dict:
+def filing_receipt(store: EvidenceStore, note: NoteRevision) -> dict:
+    """Resolve the single authorized P2 receipt behind a project revision."""
     project, ref = note.project_id, note.filed_reference
     if note.is_nautilus_review:
         summary = _summary(note)
@@ -224,7 +260,7 @@ def review(
     cutoff: int | None = None,
 ) -> dict:
     """Pin by original summary digest or an explicit independent research citation."""
-    receipt = _receipt(store, note)
+    receipt = filing_receipt(store, note)
     if "status" in receipt:
         return receipt
     project, ref = note.project_id, note.filed_reference
