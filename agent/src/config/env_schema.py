@@ -171,7 +171,7 @@ class LLMConfig(_EnvBase):
     # ``llm.py``, which left it out of this schema — so ``provider doctor`` and
     # preflight could not tell a missing key from a working one and the failure
     # surfaced as an opaque 401 at the first call instead (#1223).
-    anthropic_api_key: str = Field(alias="ANTHROPIC_API_KEY", default="")
+    anthropic_api_key: str = Field(alias="ANTHROPIC_API_KEY", default="", repr=False)
     langchain_max_tokens: int | None = Field(
         alias="LANGCHAIN_MAX_TOKENS", default=None, gt=0
     )

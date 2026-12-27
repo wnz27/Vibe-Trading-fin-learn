@@ -172,7 +172,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def active_provider_credentials() -> dict[str, str] | None:
+def active_provider_credentials() -> dict[str, str]:
     """Load the active custom provider's connection credentials.
 
     Returns:

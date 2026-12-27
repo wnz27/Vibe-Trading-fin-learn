@@ -10,7 +10,7 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Mapping
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, model_validator
 
 from src.config.accessor import apply_env_updates, get_env_value, reset_env_config
 from src.config.dotenv import _atomic_write_secret, _read_env_values, _write_env_values, render_env
@@ -36,7 +36,6 @@ class ModelOptions(LLMConfig):
     """Reuse the existing schema and defaults without reading ambient state."""
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore", frozen=True)
-    anthropic_api_key: str = Field(alias="ANTHROPIC_API_KEY", default="", repr=False)
 
     @model_validator(mode="before")
     @classmethod
