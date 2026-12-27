@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 import concurrent.futures
+from collections.abc import Iterator
 from typing import Optional
 
 import pytest
@@ -56,12 +57,12 @@ for _model in (LLMConfig, DataConfig, APIConfig, SwarmConfig, AgentTuningConfig,
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Remove all EnvConfig-related env vars and reset the singleton."""
     for alias in _ALL_ALIASES:
         monkeypatch.delenv(alias, raising=False)
     reset_env_config()
-    yield  # type: ignore[misc]
+    yield
     reset_env_config()
 
 
@@ -620,6 +621,14 @@ class TestSubModelDirectConstruction:
         assert cfg.langchain_provider == "anthropic"
         assert cfg.timeout_seconds == 60
 
+    def test_anthropic_key_is_readable_but_hidden_from_repr(self) -> None:
+        from src.providers.settings import ModelOptions
+
+        for config in (LLMConfig, ModelOptions):
+            options = config(ANTHROPIC_API_KEY="private-test-key")
+            assert options.anthropic_api_key == "private-test-key"
+            assert "private-test-key" not in repr(options)
+
     def test_data_config_direct(self) -> None:
         cfg = DataConfig(tushare_token="my_token", ccxt_exchange="okx")
         assert cfg.tushare_token == "my_token"
@@ -630,7 +639,7 @@ class TestSubModelDirectConstruction:
         assert cfg.swarm_max_workers == 16
 
     def test_extra_fields_ignored(self) -> None:
-        cfg = LLMConfig(unknown_field="ignored")
+        cfg = LLMConfig.model_validate({"unknown_field": "ignored"})
         assert not hasattr(cfg, "unknown_field")
 
 

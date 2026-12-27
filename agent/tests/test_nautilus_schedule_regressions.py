@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from src.nautilus_daily.service import enable, preview
+from src.scheduled_research.models import ScheduledResearchJob
 from src.scheduled_research.store import default_store
 from src.scheduling import automation
 
@@ -12,6 +13,12 @@ from .test_nautilus_daily import FIRST, SERIES
 from .test_nautilus_daily import daily as daily
 from .test_nautilus_daily import project as project
 from .test_nautilus_daily import replay as replay
+
+
+def _stored_job(job_id: str) -> ScheduledResearchJob:
+    job = default_store().get(job_id)
+    assert job is not None
+    return job
 
 
 @pytest.fixture
@@ -40,7 +47,7 @@ def test_repeated_resume_preserves_due_research_day(project, daily, monkeypatch)
     first = automation.change_research(jobs, job.id, "resume")
     now += timedelta(minutes=6)
     automation.change_research(jobs, job.id, "resume")
-    assert jobs.get(job.id).next_run_at == first.next_run_at
+    assert _stored_job(job.id).next_run_at == first.next_run_at
 
 
 @pytest.mark.parametrize(
@@ -56,13 +63,11 @@ def test_backfill_rejects_implicit_dates_or_model_requests(project, payload, cli
     job = enable(preview(pid, SERIES, explain=False))
     response = client.post(f"/scheduled-runs/{job.id}/nautilus", json=payload)
     assert response.status_code == 422
-    assert not default_store().get(job.id).run_history
+    assert not _stored_job(job.id).run_history
     assert not store.list_notes(pid)
 
 
 def test_recovery_requires_the_bound_task(project, client):
-    from src.scheduled_research.models import ScheduledResearchJob
-
     store, pid = project
     jobs = default_store()
     job = enable(preview(pid, SERIES, explain=False))
@@ -128,7 +133,7 @@ def test_stale_confirmation_cannot_restore_revoked_daily_consent(project, daily,
     enable(preview(pid, "daily", explain=False))
     response = client.post("/scheduled-runs/nautilus/confirm", json=consent)
     assert response.status_code == 422
-    assert not default_store().get(job.id).config["daily_model"]
+    assert not _stored_job(job.id).config["daily_model"]
 
 
 def test_legacy_receiver_without_consent_flags_still_requires_explicit_opt_in(project, client):
@@ -140,7 +145,7 @@ def test_legacy_receiver_without_consent_flags_still_requires_explicit_opt_in(pr
     assert client.post(confirm, json=preview(pid, SERIES, explain=False)).status_code == 409
     plan = preview(pid, SERIES, explain=False, local_rules=True)
     assert client.post(confirm, json=plan).status_code == 200
-    assert default_store().get(job.id).config["local_rules"]
+    assert _stored_job(job.id).config["local_rules"]
 
 
 def test_read_access_cannot_bind_or_backfill(project, client, monkeypatch):
@@ -171,7 +176,7 @@ def test_manual_backfill_while_paused_neither_schedules_nor_repeats_a_report(pro
     job = enable(preview(pid, "daily", explain=False, daily_model=True))
     jobs = default_store()
     automation.change_research(jobs, job.id, "pause")
-    paused = jobs.get(job.id)
+    paused = _stored_job(job.id)
     registry = run.parent / "private"
     register(root, "daily", FIRST, registry, run, proof, exit_code=0, source="perp")
     publish(root, "daily", FIRST, registry=registry)
@@ -186,7 +191,7 @@ def test_manual_backfill_while_paused_neither_schedules_nor_repeats_a_report(pro
     assert first["outcome"] == "review"
     assert client.post(url, json=body).json()["project_revision"] == first["project_revision"]
     assert len(store.list_notes(pid)) == 1
-    current = jobs.get(job.id)
+    current = _stored_job(job.id)
     assert current.paused and current.next_run_at == paused.next_run_at
     assert current.config["pauses"] == paused.config["pauses"]
 
@@ -223,7 +228,7 @@ def test_run_latest_requires_publication_before_filing(project, latest_job, clie
     assert response.status_code == 409
     assert reason in response.json()["detail"]
     assert not store.list_notes(pid)
-    current = default_store().get(latest_job.id)
+    current = _stored_job(latest_job.id)
     assert current.paused and current.next_run_at == latest_job.next_run_at
     failed, = current.run_history
     assert failed["research_date"] == str(FIRST) and failed["run_now"]
@@ -290,6 +295,7 @@ def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(
     registry = run.parent / "private"
     register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
     publication = publish(root, "okx", FIRST, registry=registry)
+    assert publication is not None
     jobs = default_store()
     automation.change_research(jobs, latest_job.id, "resume")
     save = store.save_note
@@ -300,7 +306,7 @@ def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(
 
     with monkeypatch.context() as fault:
         fault.setattr(store, "save_note", interrupted)
-        attempt = service.run_review(jobs.get(latest_job.id), FIRST, service.datetime.now(UTC))
+        attempt = service.run_review(_stored_job(latest_job.id), FIRST, service.datetime.now(UTC))
         assert attempt["outcome"] == "failed"
     original, = store.list_notes(pid)
     automation.change_research(jobs, latest_job.id, "pause")
@@ -309,7 +315,7 @@ def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(
     monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/false")
     result = client.post(f"/scheduled-runs/{latest_job.id}/nautilus/run").json()
     assert result.get("project_revision") == original.filed_reference
-    assert len(store.list_notes(pid)) == 1 and jobs.get(latest_job.id).paused
+    assert len(store.list_notes(pid)) == 1 and _stored_job(latest_job.id).paused
 
 
 def test_run_latest_publishes_once_and_keeps_schedule_paused(project, daily, latest_job, client, monkeypatch, tmp_path):
@@ -322,8 +328,10 @@ def test_run_latest_publishes_once_and_keeps_schedule_paused(project, daily, lat
     url = f"/scheduled-runs/{latest_job.id}/nautilus/run"
     registry = tmp_path / "registry"
     register(root, series, FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
-    snapshot = publish(root, series, FIRST, registry=registry).read_bytes()
-    (root / series / str(FIRST) / "1.json").unlink()
+    publication = root / series / str(FIRST) / "1.json"
+    assert publish(root, series, FIRST, registry=registry) == publication
+    snapshot = publication.read_bytes()
+    publication.unlink()
     (tmp_path / "input").write_bytes(snapshot)
     runner = tmp_path / "local command"
     runner.write_text(
@@ -344,7 +352,7 @@ def test_run_latest_publishes_once_and_keeps_schedule_paused(project, daily, lat
     assert client.post(url).json()["project_revision"] == result["project_revision"]
     assert (tmp_path / "starts").read_text() == "started\nstarted\n"
     assert calls == [1]
-    assert default_store().get(latest_job.id).paused
+    assert _stored_job(latest_job.id).paused
 
 
 @pytest.mark.parametrize("blocked", [False, True])
@@ -408,7 +416,7 @@ def test_run_latest_refiles_late_book_chain_once(project, daily, latest_job, cli
         versions = store.revisions(original.note_id)
         assert {v.revision_number for v in versions} == {1, 2}
         assert store.filed_revision(ref)[0].content == original.content
-    job = default_store().get(latest_job.id)
+    job = _stored_job(latest_job.id)
     assert job.paused and job.next_run_at == latest_job.next_run_at
     assert sum(r.get("research_date") == str(FIRST) and r.get("input_revision") == 2 and r.get("project_filing") == "filed" for r in job.run_history) == 1
     assert [r["research_date"] for r in job.run_history[:3]] == [str(second), str(second), str(FIRST)]
@@ -437,7 +445,7 @@ def test_previous_blocked_manual_close_is_filed_after_utc_rollover(project, dail
     url = f"/scheduled-runs/{latest_job.id}/nautilus/run"
     monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/false")
     assert client.post(url).status_code == 409
-    current = default_store().get(latest_job.id)
+    current = _stored_job(latest_job.id)
     current.config.update(daily_model=False, model="offline")
     assert default_store().update_current(current)
     calls = []
@@ -464,6 +472,7 @@ def test_failed_correction_does_not_turn_existing_complete_day_into_gap(daily, t
     bind(root, "okx", "okx-perp-v2", run, "BTCUSDT-50000-adaptive")
     register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
     latest = publish(root, "okx", FIRST, registry=registry)
+    assert latest is not None
     with pytest.raises(Invalid, match="未收到成功结束登记"):
         publish(root, "okx", FIRST, registry=tmp_path / "broken", reason=OKX_REPAIR)
     assert list(latest.parent.glob("*.json")) == [latest]
@@ -480,6 +489,7 @@ def test_late_book_scan_skips_unrelated_revisions_and_current_day_retries(daily,
     for day in (FIRST, latest, latest + timedelta(days=1)):
         register(root, "okx", day, registry, run, proof, exit_code=0, source="okx-perp-v2")
         path = publish(root, "okx", day, registry=registry)
+        assert path is not None
         if day != latest:
             raw = json.loads(path.read_bytes())
             reason = "修正账本" if day == FIRST else service.OKX_REPAIR
