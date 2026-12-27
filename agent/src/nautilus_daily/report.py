@@ -19,6 +19,7 @@ class ReviewEntry(TypedDict):
     job: str
     research_date: str
     manual: bool
+    run_now: NotRequired[bool]
     checked_at: str
     generated_at: str
     summary: Record | None
@@ -262,6 +263,14 @@ def _evidence_lines(data: Record, entry: ReviewEntry) -> list[str]:
     return lines
 
 
+def _mode(binding: Record, entry: ReviewEntry) -> str:
+    if binding["mode"] == "diagnostic":
+        return "历史诊断模拟"
+    if entry.get("run_now"):
+        return "手动模拟"
+    return "历史补报 · 模拟" if entry["manual"] else "每日模拟"
+
+
 def render(binding: Record, entry: ReviewEntry) -> str:
     """Produce the exact Markdown saved by Projects and exported by Reports."""
     data = entry["summary"] or {}
@@ -276,13 +285,8 @@ def render(binding: Record, entry: ReviewEntry) -> str:
             "正式来源须由项目所有者重新预览并确认后才能读取。未调用模型。",
             *_evidence_lines({}, entry),
         ])
-    mode = (
-        "历史诊断模拟"
-        if binding["mode"] == "diagnostic"
-        else ("历史补报 · 模拟" if entry["manual"] else "每日模拟")
-    )
     lines = [
-        f'# {day} UTC｜{binding["path_id"]} · {mode} · 待核实',
+        f'# {day} UTC｜{binding["path_id"]} · {_mode(binding, entry)} · 待核实',
         "",
         f'来源 {binding["source_task"]} · 序列 {binding["series_id"]} · 策略版本 `{binding["strategy_version"]}`',
         f'数据截止 {data.get("data_as_of") or "未知"} · 生成 {entry["generated_at"]}',

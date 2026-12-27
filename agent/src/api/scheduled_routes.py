@@ -410,6 +410,7 @@ class ScheduledRunResponse(BaseModel):
     execution_result: Optional[str] = None
     run_history: list[dict[str, Any]] = Field(default_factory=list)
     nautilus: bool = False
+    nautilus_can_run: bool = False
     premarket: bool = False
 
     id: str
@@ -486,6 +487,7 @@ def _job_to_response(job: ScheduledResearchJob) -> "ScheduledRunResponse":
         The response model for that job.
     """
     payload = job.to_dict()
+    from src.nautilus_daily.manual import runner
     from src.notifications.briefings import projection
 
     payload.pop("delivery", None)
@@ -499,6 +501,7 @@ def _job_to_response(job: ScheduledResearchJob) -> "ScheduledRunResponse":
         **payload,
         revision=_job_revision(job),
         nautilus=job.is_nautilus_review,
+        nautilus_can_run=job.is_nautilus_review and runner(job.config.get("binding", {})) is not None,
         premarket=job.is_premarket,
         last_verdict=last_verdict,
         delivery_status=delivery.get("status", "none"),

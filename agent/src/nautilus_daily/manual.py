@@ -1,0 +1,39 @@
+"""Let the owner request a closed OKX day from a locally configured producer."""
+
+import os
+import subprocess
+from datetime import date
+from pathlib import Path
+
+from .contract import Invalid, Record, read_binding, read_day, require
+
+
+def runner(binding: Record) -> Path | None:
+    """Never accept a program, arguments or working directory from the request."""
+    path = Path(os.environ.get("VIBE_NAUTILUS_OKX_RUNNER", ""))
+    if binding.get("mode") != "simulation" or binding.get("source_task") != "okx-perp-v2":
+        return None
+    return path if path.is_absolute() and path.is_file() and os.access(path, os.X_OK) else None
+
+
+def prepare(root: Path, binding: Record, day: date) -> None:
+    program = runner(binding)
+    if not program or program.resolve().is_relative_to(root.resolve()):
+        raise Invalid("未配置本机 OKX 日结程序")
+    series = binding["series_id"]
+    require(read_binding(root, series) == binding, "来源绑定已变更")
+    try:
+        if read_day(root, binding, day)["status"] == "complete":
+            return
+    except FileNotFoundError:
+        pass
+    try:
+        subprocess.run(
+            [str(program), series, str(day)],
+            env={"PATH": os.defpath, "HOME": str(Path.home())},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            check=True, timeout=900,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Invalid("OKX 日结未完成，请检查行情、盘口和上游退出记录") from exc
+    read_day(root, binding, day)

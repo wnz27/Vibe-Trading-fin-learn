@@ -102,4 +102,149 @@ def test_read_access_cannot_bind_or_backfill(project, client, monkeypatch):
     url = f"/scheduled-runs/{job.id}/nautilus"
     assert client.get(url).status_code == 200
     assert client.post(url, json={"research_date": FIRST.isoformat()}).status_code == 401
+    assert client.post(url + "/run").status_code == 401
     assert not store.list_notes(pid)
+
+
+def test_manual_backfill_while_paused_neither_schedules_nor_repeats_a_report(project, daily, client, monkeypatch):
+    from src.nautilus_daily.exporter import publish, register
+    from src.nautilus_daily.service import run_review
+    from src.scheduled_research import service
+
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    store, pid = project
+    root, run, proof = daily
+    job = enable(preview(pid, "daily", explain=False, daily_model=True))
+    jobs = default_store()
+    automation.change_research(jobs, job.id, "pause")
+    paused = jobs.get(job.id)
+    registry = run.parent / "private"
+    register(root, "daily", FIRST, registry, run, proof, exit_code=0, source="perp")
+    publish(root, "daily", FIRST, registry=registry)
+    assert run_review(paused, FIRST, datetime.now(UTC))["outcome"] == "failed"
+    assert not store.list_notes(pid)
+    url = f"/scheduled-runs/{job.id}/nautilus"
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/true")
+    response = client.post(url + "/run")
+    assert response.status_code == 409 and "未配置" in response.json()["detail"]
+    body = {"research_date": str(FIRST)}
+    first = client.post(url, json=body).json()
+    assert first["outcome"] == "review"
+    assert client.post(url, json=body).json()["project_revision"] == first["project_revision"]
+    assert len(store.list_notes(pid)) == 1
+    current = jobs.get(job.id)
+    assert current.paused and current.next_run_at == paused.next_run_at
+    assert current.config["pauses"] == paused.config["pauses"]
+
+
+@pytest.fixture
+def latest_job(project, daily, monkeypatch):
+    from src.nautilus_daily import service
+    from src.nautilus_daily.exporter import bind
+    from src.scheduled_research import service as scheduler
+
+    _, pid = project
+    root, run, _ = daily
+    bind(root, "okx", "okx-perp-v2", run, "BTCUSDT-50000-adaptive")
+    monkeypatch.setattr(scheduler, "scheduler_status", lambda: {"executable": True})
+    now = datetime(2025, 4, 9, 3, tzinfo=UTC)
+    job = enable(preview(pid, "okx", explain=False, daily_model=True, now=now), now=now)
+    automation.change_research(default_store(), job.id, "pause")
+    monkeypatch.setattr(service, "datetime", type("Clock", (datetime,), {"now": staticmethod(lambda tz: now)}))
+    return job
+
+
+@pytest.mark.parametrize(
+    ("program", "reason"),
+    [
+        ("", "未配置"),
+        ("/usr/bin/false", "日结未完成"),
+        ("/usr/bin/true", "无法读取"),
+    ],
+)
+def test_run_latest_requires_publication_before_filing(project, latest_job, client, program, reason, monkeypatch):
+    store, pid = project
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", program)
+    response = client.post(f"/scheduled-runs/{latest_job.id}/nautilus/run")
+    assert response.status_code == 409
+    assert reason in response.json()["detail"]
+    assert not store.list_notes(pid)
+    assert default_store().get(latest_job.id).paused
+
+
+def test_run_latest_hidden_without_absolute_executable(latest_job, tmp_path, monkeypatch):
+    from src.api.scheduled_routes import _job_to_response
+
+    program = tmp_path / "run"
+    program.write_text("#!/bin/sh\nexit 1\n")
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", str(program))
+    assert not _job_to_response(latest_job).nautilus_can_run
+    program.chmod(0o700)
+    assert _job_to_response(latest_job).nautilus_can_run
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", program.name)
+    assert not _job_to_response(latest_job).nautilus_can_run
+
+
+def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(project, daily, latest_job, client, monkeypatch):
+    from src.nautilus_daily import service
+    from src.nautilus_daily.exporter import publish, register
+
+    store, pid = project
+    root, run, proof = daily
+    registry = run.parent / "private"
+    register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
+    publish(root, "okx", FIRST, registry=registry)
+    jobs = default_store()
+    automation.change_research(jobs, latest_job.id, "resume")
+    save = store.save_note
+
+    def interrupted(**kwargs):
+        save(**kwargs)
+        raise OSError("interrupted after writing")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "save_note", interrupted)
+        attempt = service.run_review(jobs.get(latest_job.id), FIRST, service.datetime.now(UTC))
+        assert attempt["outcome"] == "failed"
+    original, = store.list_notes(pid)
+    automation.change_research(jobs, latest_job.id, "pause")
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/false")
+    result = client.post(f"/scheduled-runs/{latest_job.id}/nautilus/run").json()
+    assert result.get("project_revision") == original.filed_reference
+    assert len(store.list_notes(pid)) == 1 and jobs.get(latest_job.id).paused
+
+
+def test_run_latest_publishes_once_and_keeps_schedule_paused(project, daily, latest_job, client, monkeypatch, tmp_path):
+    from src.nautilus_daily import report
+    from src.nautilus_daily.exporter import publish, register
+
+    store, _ = project
+    root, run, proof = daily
+    series = "okx"
+    url = f"/scheduled-runs/{latest_job.id}/nautilus/run"
+    registry = tmp_path / "registry"
+    register(root, series, FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
+    snapshot = publish(root, series, FIRST, registry=registry).read_bytes()
+    (root / series / str(FIRST) / "1.json").unlink()
+    (tmp_path / "input").write_bytes(snapshot)
+    runner = tmp_path / "local command"
+    runner.write_text(
+        f'#!/bin/sh\nset -eu\ntest "$1" = "{series}"\ntest "$2" = "{FIRST}"\n'
+        'test -z "${OPENAI_API_KEY:-}"\n'
+        f'echo started >> "{tmp_path}/starts"\n'
+        f'cp "{tmp_path}/input" "{root}/{series}/{FIRST}/1.json"\n'
+    )
+    runner.chmod(0o700)
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", str(runner))
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    calls = []
+    monkeypatch.setattr(report, "saved_pin", lambda: "offline")
+    monkeypatch.setattr(report, "authorized_model", lambda: ("offline", lambda facts: calls.append(1) or '["execution"]'))
+    result = client.post(url).json()
+    assert result["outcome"] == "review" and result["research_date"] == str(FIRST)
+    assert "手动模拟" in store.filed_revision(result["project_revision"])[0].content
+    assert client.post(url).json()["project_revision"] == result["project_revision"]
+    assert (tmp_path / "starts").read_text() == "started\n"
+    assert calls == [1]
+    assert default_store().get(latest_job.id).paused

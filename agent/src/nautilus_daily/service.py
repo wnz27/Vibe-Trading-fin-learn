@@ -18,6 +18,7 @@ from src.scheduled_research.models import (
 )
 from src.scheduled_research.store import default_store
 
+from . import manual as manual_source
 from . import report
 from .contract import (
     DAY,
@@ -221,18 +222,22 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
     return job
 
 
+def _current_job(job: ScheduledResearchJob) -> ScheduledResearchJob:
+    current = default_store().get(job.id)
+    if not current or current.created_at != job.created_at:
+        raise Invalid("任务有变更，请检查运行历史")
+    return current
+
+
 def _check(job: ScheduledResearchJob) -> None:
-    store = default_store()
-    current = store.get(job.id)
-    require(not store.research_paused, "定时研究已暂停")
+    require(not default_store().research_paused, "定时研究已暂停")
+    current = _current_job(job)
     require(
-        current
-        and current.is_nautilus_review
+        current.is_nautilus_review
         and current.config == job.config
         and job.id == _job_id(job.config["project_id"], job.config["binding"]["series_id"])
         and current.project_id == job.project_id == job.config["project_id"]
-        and current.created_at == job.created_at
-        and (not current.paused or job.config["binding"]["mode"] == "diagnostic")
+        and current.paused == job.paused
         and not current.delivery_channel,
         "任务已停用、解绑或目标已变更",
     )
@@ -479,6 +484,7 @@ def _review(
             if "project_revision" in result:
                 write_atomic(path, json.dumps(state))
             return result
+        state["pending"]["run_now"] = receipt.get("run_now", False)
     return _finish_review(job, path, state, last, receipt, fresh)
 
 
@@ -495,7 +501,8 @@ def _stage_report(path: Path, state: Record) -> str:
 def _daily_pin(path: Path, state: Record, entry: report.ReviewEntry) -> str:
     """At most one automatic attempt for a newly closed day, under the job lock."""
     closed = date.fromisoformat(entry["research_date"]) + DAY
-    if entry["manual"] or state["history"] or datetime.fromisoformat(entry["checked_at"]).date() != closed:
+    backfill = entry["manual"] and not entry.get("run_now")
+    if backfill or state["history"] or datetime.fromisoformat(entry["checked_at"]).date() != closed:
         return ""
     pin = report.saved_pin()
     if not pin:
@@ -559,12 +566,16 @@ def run_review(
     *,
     manual: bool = False,
     supplement: bool = False,
+    run_now: bool = False,
 ) -> Record:
     """Produce a business receipt independent of the scheduler's dispatch status."""
     receipt = dict(
         at=_ms(now), session_id=None, tokens=None, research_date=str(day), job=job.id
     )
+    if run_now:
+        receipt["run_now"] = True
     try:
+        require(manual or not job.paused, "定时任务已暂停")
         with locked(_directory(job) / ".lock"):
             result = _review(job, day, now, manual, supplement, receipt)
             receipt.update(
@@ -596,11 +607,24 @@ def run_review(
     return receipt
 
 
-def replay_day(job_id: str, day: date, *, supplement: bool = False) -> Record:
-    """Backfill a closed day, or explicitly upgrade its frozen facts-only edition."""
+def _prepare_latest(job: ScheduledResearchJob, day: date) -> None:
+    _check(job)
+    root = _root()
+    require(digest({"root": str(root)}) == job.config["root_id"], "发布位置已变更")
+    try:
+        manual_source.prepare(root, job.config["binding"], day)
+    except OSError as exc:
+        raise Invalid("无法读取本机研究来源") from exc
+
+
+def replay_day(job_id: str, day: date | None, *, supplement: bool = False) -> Record:
+    """An explicit date reads published evidence. Run now fixes the last UTC close once."""
     store = default_store()
     job = store.get(job_id)
     now = datetime.now(timezone.utc)
+    run_now = day is None
+    if day is None:
+        day = now.date() - DAY
     if (
         not job
         or not job.is_nautilus_review
@@ -609,14 +633,11 @@ def replay_day(job_id: str, day: date, *, supplement: bool = False) -> Record:
     ):
         raise Invalid("任务不可用、正在执行或研究日尚未结束")
     with locked(_directory(job) / ".lock"):
-        current = store.get(job_id)
-        if (
-            not current
-            or current.created_at != job.created_at
-            or current.status == JobStatus.RUNNING
-        ):
-            raise Invalid("任务有变更，请检查运行历史")
-        receipt = run_review(current, day, now, manual=True, supplement=supplement)
+        current = _current_job(job)
+        require(current.status != JobStatus.RUNNING, "任务有变更，请检查运行历史")
+        if run_now:
+            _prepare_latest(current, day)
+        receipt = run_review(current, day, now, manual=True, supplement=supplement, run_now=run_now)
         current.run_history.insert(0, receipt)
         require(store.update_current(current), "任务有变更，请检查运行历史")
         return receipt

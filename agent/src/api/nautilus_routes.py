@@ -78,6 +78,13 @@ def register(app: FastAPI, auth: Callable[..., Any]) -> None:
             raise HTTPException(404)
         return missed_days(job)
 
+    @app.post("/scheduled-runs/{job_id}/nautilus/run", dependencies=write)
+    def run_latest(job_id: str) -> Record:
+        try:
+            return replay_day(job_id, None)
+        except Invalid as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @app.post("/scheduled-runs/{job_id}/nautilus", dependencies=write)
     def recover(job_id: str, request: Backfill) -> Record:
         try:
