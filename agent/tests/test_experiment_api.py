@@ -135,6 +135,11 @@ def test_source_keeps_exact_eth_revision_and_blocks_incomplete_pair(
     assert interrupted["status"] == "incomplete" and not interrupted["paths"]
     reports = [n for n in get_store().list_notes(pid) if n.run_id == interrupted["run_id"]]
     assert len(reports) == 1
+    mark = next(i["snapshot_id"] for i in ready["inputs"] if i["purpose"] == "mark")
+    store.revoke(pid, mark)
+    assert client.post(base + "/confirm", json=approval).status_code == 409
+    assert not store.find(pid, kind="experiment", link={"run_id": interrupted["run_id"]})
+    assert publish(store, pid, "BTC") == btc
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.map(lambda _: client.post(base + "/confirm", json=approval).json(), range(2))
     assert first["run_id"] == second["run_id"] == interrupted["run_id"]

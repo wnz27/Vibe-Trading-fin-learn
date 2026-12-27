@@ -50,18 +50,21 @@ class Experiment:
         if state.get("runs"):
             require("approval" in state, "缺少批准凭据")
         if "approval" in state:
-            approval = state["approval"]
-            require(
-                digest(approval) == state["freeze_id"]
-                and approval["project_id"] == self.project
-                and approval["experiment_id"] == self.key
-                and approval["revision"] == revision
-                and approval["fingerprint"] == state["fingerprint"]
-                and approval["owner"] == "user"
-                and approval["scope"] == "offline-development",
-                "批准凭据不匹配",
-            )
+            self._check_approval(state)
         return state
+
+    def _check_approval(self, state: dict) -> None:
+        approval = state["approval"]
+        require(
+            digest(approval) == state["freeze_id"]
+            and approval["project_id"] == self.project
+            and approval["experiment_id"] == self.key
+            and approval["revision"] == state["revision"]
+            and approval["fingerprint"] == state["fingerprint"]
+            and approval["owner"] == "user"
+            and approval["scope"] == "offline-development",
+            "批准凭据不匹配",
+        )
 
     def _access(self, plan: dict) -> None:
         project = self.projects.get_project(self.project)
@@ -71,13 +74,13 @@ class Experiment:
         require(inputs.source_view(self.store, self.project, plan["source"].copy()) == plan["source"], "原复盘已变更")
         for key in keys:
             self.store.get(self.project, key)
+        for market in plan["markets"]:
+            inputs.load(self.store, self.project, market, verify=False)
 
     def detail(self, revision: int | None = None, run_id: str | None = None) -> dict:
         """Resolve one exact revision and read only its authorized published result."""
         state = self._read(revision)
         self._access(state["plan"])
-        for market in state["plan"]["markets"]:
-            inputs.load(self.store, self.project, market, verify=False)
         detail: dict = dict(state, paths={}, comparisons={}, progress={}, notes=[])
         runs = detail.pop("runs", [])
         if not runs and not run_id:
@@ -85,24 +88,27 @@ class Experiment:
         run = self._run(runs, run_id)
         detail.update({k: v for k, v in run.items() if k not in ("seals", "receipt")})
         if "receipt" in run:
-            publication = self.store.get(self.project, run["receipt"])
-            links = publication["links"]
-            require(
-                publication["kind"] == "experiment"
-                and links["version"] == 1
-                and links["run_id"] == run["run_id"]
-                and links["status"] == run["status"]
-                and links["experiment_id"] == self.key
-                and links["fingerprint"] == state["fingerprint"]
-                and links["freeze_id"] == state["freeze_id"],
-                "实验回执不匹配",
-            )
-            note = self.projects.get_revision(links["report_revision"])
-            if not note or note.project_id != self.project or note.identity_hash != links["report_hash"]:
-                raise Invalid("报告修订缺失或已变更")
-            (result,) = self.store.records(publication)
-            detail.update(result, report_revision=note.revision_id, report=note.content)
+            detail.update(self._published(state, run))
         return detail
+
+    def _published(self, state: dict, run: dict) -> dict:
+        publication = self.store.get(self.project, run["receipt"])
+        links = publication["links"]
+        require(
+            publication["kind"] == "experiment"
+            and links["version"] == 1
+            and links["run_id"] == run["run_id"]
+            and links["status"] == run["status"]
+            and links["experiment_id"] == self.key
+            and links["fingerprint"] == state["fingerprint"]
+            and links["freeze_id"] == state["freeze_id"],
+            "实验回执不匹配",
+        )
+        note = self.projects.get_revision(links["report_revision"])
+        if not note or note.project_id != self.project or note.identity_hash != links["report_hash"]:
+            raise Invalid("报告修订缺失或已变更")
+        (result,) = self.store.records(publication)
+        return dict(result, report_revision=note.revision_id, report=note.content)
 
     @staticmethod
     def _run(runs: list, run_id: str | None) -> dict:
@@ -277,6 +283,39 @@ class Experiment:
                 self._save(state)
         return self._archive(state, run, original)
 
+    def _sealed_path(self, state: dict, run: dict, market: dict, arm: str, key: str) -> dict | None:
+        if key not in run["seals"]:
+            if run["progress"][key] in ("running", "pending"):
+                run["progress"][key] = "执行中断，缺少已核验回执"
+            return None
+        try:
+            path, _ = execution.path_result(self.root / run["run_id"] / key, state, market, arm, seal=run["seals"][key])
+        except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
+            run["progress"][key] = "路径结束凭据或账本损坏"
+            return None
+        return dict(path, run_id=run["run_id"], path_id=key, freeze_id=state["freeze_id"])
+
+    def _collect(self, state: dict, run: dict) -> dict:
+        paths: dict = {}
+        comparisons: dict = {}
+        for market in state["plan"]["markets"]:
+            base = market["rules"]["base"]
+            for arm, key in _arms(market):
+                if path := self._sealed_path(state, run, market, arm, key):
+                    paths[key] = path
+            if base + "-A" in paths and base + "-B" in paths:
+                try:
+                    comparisons[base] = metrics.compare(paths[base + "-A"], paths[base + "-B"])
+                except Invalid as exc:
+                    run["progress"][base] = str(exc)
+        result = dict(
+            paths=paths,
+            comparisons=comparisons,
+            strategy=execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False),
+        )
+        run["status"] = "complete" if len(comparisons) == 2 else "incomplete" if paths else "failed"
+        return result
+
     def _archive(self, state: dict, run: dict, original: dict | None) -> dict:
         self._access(state["plan"])
         existing = self.store.find(self.project, kind="experiment", link=dict(run_id=run["run_id"]))
@@ -294,34 +333,7 @@ class Experiment:
             state["status"] = run["status"] = links["status"]
             self._save(state)
             return self.detail(state["revision"], run["run_id"])
-        paths: dict = {}
-        comparisons: dict = {}
-        for market in state["plan"]["markets"]:
-            base = market["rules"]["base"]
-            for arm, key in _arms(market):
-                if key not in run["seals"]:
-                    if run["progress"][key] in ("running", "pending"):
-                        run["progress"][key] = "执行中断，缺少已核验回执"
-                    continue
-                try:
-                    path, _ = execution.path_result(
-                        self.root / run["run_id"] / key, state, market, arm, seal=run["seals"][key]
-                    )
-                except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
-                    run["progress"][key] = "路径结束凭据或账本损坏"
-                    continue
-                paths[key] = dict(path, run_id=run["run_id"], path_id=key, freeze_id=state["freeze_id"])
-            if base + "-A" in paths and base + "-B" in paths:
-                try:
-                    comparisons[base] = metrics.compare(paths[base + "-A"], paths[base + "-B"])
-                except Invalid as exc:
-                    run["progress"][base] = str(exc)
-        result = dict(
-            paths=paths,
-            comparisons=comparisons,
-            strategy=execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False),
-        )
-        run["status"] = "complete" if len(comparisons) == 2 else "incomplete" if paths else "failed"
+        result = self._collect(state, run)
         if original:
             run["difference"] = execution.compare_archives(
                 self.root / original["run_id"], self.root / run["run_id"], original, result
@@ -347,32 +359,7 @@ class Experiment:
             if action == "restore":
                 return detail
             if action == "notes":
-                path = detail["paths"].get(note["path_id"])
-                seq = note["sequence"]
-                require(
-                    path and 1 <= seq <= len(path["events"]) and path["events"][seq - 1]["sequence"] == seq,
-                    "找不到对应的原始事件",
-                )
-                content = planning.public_text(note["text"])
-                saved, _ = self.projects.save_note(
-                    project_id=self.project,
-                    subject="P3 · 复核 " + run_id,
-                    source="user",
-                    content=content,
-                    idea_id=state["idea_id"],
-                    data_as_of=now_iso(),
-                    evidence=[
-                        dict(
-                            run_id=run_id,
-                            path_id=note["path_id"],
-                            sequence=seq,
-                            report_revision=detail["report_revision"],
-                        )
-                    ],
-                )
-                run["notes"].append(dict(note, run_id=run_id, note_revision=saved.revision_id))
-                self._save(state)
-                return self.detail(revision, run_id)
+                return self._note(state, run, detail, note)
             require(action == "reproduce" and run["status"] == "complete" and "receipt" in run, "仅完整归档可以复现")
             execution.validate(self.store, self.project, state["plan"])
             execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False)
@@ -383,6 +370,35 @@ class Experiment:
                     except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
                         raise Invalid(f"{key} · {run_id} 原始账本或结束凭据损坏") from None
             return self._execute(state, detail)
+
+    def _note(self, state: dict, run: dict, detail: dict, note: dict) -> dict:
+        run_id = run["run_id"]
+        path = detail["paths"].get(note["path_id"])
+        seq = note["sequence"]
+        require(
+            path and 1 <= seq <= len(path["events"]) and path["events"][seq - 1]["sequence"] == seq,
+            "找不到对应的原始事件",
+        )
+        content = planning.public_text(note["text"])
+        saved, _ = self.projects.save_note(
+            project_id=self.project,
+            subject="P3 · 复核 " + run_id,
+            source="user",
+            content=content,
+            idea_id=state["idea_id"],
+            data_as_of=now_iso(),
+            evidence=[
+                dict(
+                    run_id=run_id,
+                    path_id=note["path_id"],
+                    sequence=seq,
+                    report_revision=detail["report_revision"],
+                )
+            ],
+        )
+        run["notes"].append(dict(note, run_id=run_id, note_revision=saved.revision_id))
+        self._save(state)
+        return self.detail(state["revision"], run_id)
 
     def bars(self, run_id: str, instrument: str) -> dict:
         """Read the exact trade series used by an archived path."""
