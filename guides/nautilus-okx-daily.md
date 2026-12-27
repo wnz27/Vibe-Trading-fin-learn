@@ -1,0 +1,57 @@
+# 用本机 Nautilus v2 生成 BTC 永续日账本
+
+`btc-okx-daily` 独立读取 [OKX 公共行情](https://www.okx.com/docs-v5/en/)，不需要交易账户或交易所密钥。它与原有 `btc-daily` 分开登记和归档。Vibe 的 Python 环境不需要安装 v2。
+
+## 研究口径
+
+- 使用 `BTC-USDT-SWAP`，按 BTC 计量，UTC 日界。首日向前取 90 天已收盘小时线作为预热，此后每天取 1,440 根成交分钟线、1,440 根标记价分钟线和实际结算费率。整点后首分钟保存真实买一卖一。只有需要入场时才要求该小时的盘口凭据，缺失时回放失败。
+- 路径为 `BTCUSDT-50000-okx-default`。使用本地 `perp_tranche` 的默认 `Settings()`、五份本金、模拟费率和保证金规则。初始财富 50,000 USDT。研究结果不能用于推断交易所实际成交、手续费等级或持仓。
+- 每天从固定起点恢复连续模拟，逐行核对前一天的事件和分钟财富，检查输入哈希与同版校验凭据。该流程不执行固定历史窗口的参数校准或样本外实验，不使用诊断盘口。
+- 请保留同版源码、原始校验、私有快照与回执。更换策略、合约规则或行情适配代码时重新校验并新建序列。连续回放的耗时与累计天数有关，留意日结窗口和磁盘空间。
+
+## 初次运行
+
+在 Vibe 仓库根目录设置路径。以下示例使用同级的 Nautilus 仓库及其 `feature/zk_trading` 工作区。两仓各自核对分支。上游需包含 `examples/backtest/perp_tranche` 和已构建的 v2 Python 环境。
+
+```bash
+VIBE="$PWD"
+NT="$(cd ../nautilus_trader-fin-learn-k7 && pwd)"
+V2_PY="$NT/python/.venv/bin/python"
+PUB="$HOME/nautilus-published"
+REG="$HOME/nautilus-daily-state"
+SERIES=btc-okx-daily
+FIRST=2026-12-24
+git branch --show-current
+git -C "$NT" branch --show-current
+umask 077
+mkdir -p "$PUB" "$REG"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$VIBE/agent:$NT:$NT/python"
+(cd "$NT" && "$V2_PY" -m examples.backtest.perp_tranche verify --runs "$REG")
+```
+
+将本次通过校验的 `validation.json` 绝对路径赋给 `VALIDATION`。首次运行前选定首个完整 UTC 研究日 `FIRST`，以后保持不变。历史日需要入场但没有当时盘口时不能补造。
+
+```bash
+"$V2_PY" -m src.nautilus_daily.okx_daily --root "$PUB" --registry "$REG" \
+  --series "$SERIES" --first "$FIRST" --validation "$VALIDATION"
+"$V2_PY" -m src.nautilus_daily.dispatch --root "$PUB" --registry "$REG" \
+  --series "$SERIES" --enable
+```
+
+把以上两个命令交给两个独立的本机计划任务，在登录和每小时的第 0、5、10 分钟直至第 55 分钟分别唤醒。调度器中使用展开后的绝对路径、相同的环境变量和私有权限。上游在 UTC 00:05 起补齐已结束的日账本，导出器在 00:10 至 00:45 查验登记。已登记的日期不重复运行。网络或行情暂缺可在启动引擎前重试。出现 `.attempt` 但无成功登记时，先按[中断与恢复](nautilus-upstream.md#中断与恢复)检查原始日志。连续模拟依赖前日通过的登记，不能跳过失败日。
+
+## 项目、模型和补报
+
+按[日更说明](nautilus-daily.md#配置日更)配置 Vibe 的发布目录和调度器。在项目中预览并确认新序列。每天 UTC 00:15 首次读取，最晚 00:46 复查。macOS 须保持用户登录，机器休眠可能错过盘口和日结窗口。
+
+- 默认仅事实。选择本地规则后，只显示有字段支持的解释和复查项，不调用模型。
+- 若授权「每个新研究日最多调用一次」，在 Vibe 设置的「连接」区保存供应商、API 密钥、模型和适用的 Base URL。首次符合条件的日结锁定已保存的模型和端点。无有效配置、连接已变更、补报或跨日迟到时不发起新的付费解释。会话失败保留事实版，不自动重发。模型只收到脱敏字段与可选解释，永远看不到原始账本。
+- 再次预览并确认同一序列，可在每日限次与本地规则或仅事实间切换，保留调度时间和历史。停用时在 Vibe 暂停该序列，并停止对应的生产和导出任务，保留登记、发布区和历史报告。
+
+启用前已完成的日期需显式补报。先按日期导出，再在 Vibe 的 Automations 选择同一研究日补报。核对摘要的 `status=complete`、分钟数和差额，点开任务历史的项目原版，确认 Reports 下载的是同一修订。历史补报可验收链路，正式日更还须观察一次真实日结自动归档。
+
+```bash
+"$V2_PY" -m src.nautilus_daily backfill --root "$PUB" --registry "$REG" \
+  --series "$SERIES" --date "$FIRST"
+```
