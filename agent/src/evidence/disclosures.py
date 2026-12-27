@@ -111,7 +111,7 @@ def content(row: dict) -> dict:
     return {k: v for k, v in row.items() if k != "collected_at"}
 
 
-def _identity(kind: str, row: dict) -> tuple:
+def event_key(kind: str, row: dict) -> tuple:
     return (row["id"],) if kind == "news" else tuple(row[k] for k in FACT)
 
 
@@ -122,13 +122,17 @@ def _later(previous: dict, row: dict) -> bool:
     )
 
 
-def prepare(kind: str, scope: dict, rows: list[dict], prior: list[dict]) -> list[dict]:
-    """Preserve the original observations of each supplied event, including its earlier editions."""
+def validate(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
+    """Check the source response before matching it to any prior edition."""
     _check_scope(kind, scope)
     _check_coverage(scope, rows)
-    incoming = [_edition(kind, row) for row in rows]
-    identities = {_identity(kind, row) for row in incoming}
-    history = [row for row in prior if _identity(kind, row) in identities]
+    return [_edition(kind, row) for row in rows]
+
+
+def prepare(kind: str, incoming: list[dict], prior: list[dict]) -> list[dict]:
+    """Preserve the original observations of each supplied event, including its earlier editions."""
+    identities = {event_key(kind, row) for row in incoming}
+    history = [row for row in prior if event_key(kind, row) in identities]
 
     def order(row: dict) -> tuple:
         return (row["published_at"] is None, row["published_at"], row["id"])
@@ -136,7 +140,7 @@ def prepare(kind: str, scope: dict, rows: list[dict], prior: list[dict]) -> list
     editions: dict[tuple, dict] = {}
     latest: dict[tuple, dict] = {}
     for row in history + sorted(incoming, key=order):
-        identity = _identity(kind, row)
+        identity = event_key(kind, row)
         key = (*identity, row["published_at"])
         if key in editions:
             require(content(editions[key]) == content(row), "Conflicting event edition")
@@ -150,17 +154,17 @@ def prepare(kind: str, scope: dict, rows: list[dict], prior: list[dict]) -> list
 def changes(kind: str, scope: dict, prior: list[dict], rows: list[dict]) -> dict:
     """Report the public fields and availability interval affected by a disclosure revision."""
     fields = ("title", "summary", "url") if kind == "news" else ("value", "url")
-    old = {_identity(kind, row): row for row in prior}
+    old = {event_key(kind, row): row for row in prior}
     changed: set[str] = set()
     start = scope["end"]
 
     def editions(records: list[dict]) -> dict:
-        return {(*_identity(kind, r), r["published_at"]): r for r in records}
+        return {(*event_key(kind, r), r["published_at"]): r for r in records}
 
     before, after = editions(prior), editions(rows)
     for key in after.keys() - before.keys():
         row = after[key]
-        previous = old.get(_identity(kind, row), {})
+        previous = old.get(event_key(kind, row), {})
         changed.update(k for k in fields if row.get(k) != previous.get(k))
         start = min(start, row["available_at"] if row["available_at"] is not None else scope["start"])
     if start >= scope["end"] or before.keys() - after.keys():
@@ -179,7 +183,7 @@ def visible(data: dict, rows: list[dict], cutoff: int) -> dict:
         if row["available_at"] is None:
             coverage = "unknown"
             continue
-        key = _identity(data["kind"], row)
+        key = event_key(data["kind"], row)
         first.setdefault(key, row["published_at"])
         if row["available_at"] <= cutoff:
             selected[key] = dict(row, first_published_at=first[key])

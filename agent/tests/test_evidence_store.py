@@ -354,3 +354,29 @@ def test_withdrawn_confirmation_or_volume_stays_a_gap_in_the_new_version(store: 
         assert view["changes"]["fields"] == ["coverage"]
         assert view["gaps"] == [dict(start=T - 60000, end=T, reason=reason)]
         assert not view["bars"] and not view["engine"]
+
+
+def test_a_gap_in_disclosure_history_cannot_reset_the_edition_clock(store):
+    first = store.publish_events(A, STOCK, SCOPE, "news", [STORY])
+    gap = store.publish_events(
+        A, STOCK, dict(SCOPE, coverage="unavailable"), "news", [], previous=first, reason="Outage"
+    )
+    revised = dict(STORY, title="Restated")
+    with pytest.raises(ValueError, match="edition"):
+        store.publish_events(A, STOCK, SCOPE, "news", [revised], previous=gap, reason="Restored")
+    newer = dict(revised, published_at=T + 200, available_at=T + 300)
+    key = store.publish_events(A, STOCK, SCOPE, "news", [newer], previous=gap, reason="Restored")
+    assert store.read_events(A, key, T + 100)["records"][0]["title"] == STORY["title"]
+    assert store.read_events(A, gap, T + 100)["coverage"] == "unavailable"
+
+
+@pytest.mark.skipif(not os.getenv("VIBE_EVIDENCE_V2_PYTHON"), reason="independent v2")
+def test_withdrawing_a_bar_cannot_reset_its_last_known_availability(store):
+    from src.nautilus_daily.okx import DEFAULT
+
+    first = store.publish_market(A, DEFAULT, MARKET, [dict(BAR, available_at=T + 500)])
+    gap = store.publish_market(A, DEFAULT, MARKET, [], previous=first, reason="Withdrawal")
+    with pytest.raises(ValueError, match="availability"):
+        store.publish_market(
+            A, DEFAULT, MARKET, [dict(BAR, close="100.1", available_at=T + 500)], previous=gap, reason="Correction"
+        )

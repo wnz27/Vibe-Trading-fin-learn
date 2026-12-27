@@ -3,7 +3,9 @@
 import json
 import re
 import time
+from collections.abc import Callable
 from decimal import Decimal
+from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -79,6 +81,25 @@ class EvidenceStore(Index):
             )
             return self.commit(project, directory, manifest)
 
+    def _source_rows(self, project: str, data: dict) -> list[dict]:
+        if data["kind"] != "catalog":
+            return self.records(data)
+        scope = data["identity"]["series"]
+        return self.read_market(project, data["id"], scope["start"], scope["end"], 2**63 - 1)["bars"]
+
+    def _missing_history(
+        self, project: str, prior: dict, old: list[dict], incoming: list[dict], key: Callable
+    ) -> list[dict]:
+        """A gap between two editions must not reset the last proven availability."""
+        missing = set(map(key, incoming)) - set(map(key, old))
+        restored = []
+        while missing and (previous := prior["identity"]["revision"].get("previous")):
+            prior = self.get(project, previous)
+            found = [row for row in self._source_rows(project, prior) if key(row) in missing]
+            restored.extend(found)
+            missing.difference_update(map(key, found))
+        return restored
+
     def publish_events(
         self,
         project: str,
@@ -99,8 +120,14 @@ class EvidenceStore(Index):
                 and reason,
                 "Incompatible disclosure revision",
             )
+        incoming = disclosures.validate(kind, series, rows)
         old = self.records(prior) if prior else []
-        editions = disclosures.prepare(kind, series, rows, old)
+        history = (
+            self._missing_history(project, prior, old, incoming, lambda r: disclosures.event_key(kind, r))
+            if prior
+            else []
+        )
+        editions = disclosures.prepare(kind, incoming, old + history)
         collected = sorted({r["collected_at"] for r in rows if "collected_at" in r})
         changes = disclosures.changes(kind, series, old, editions) if prior else None
         return self._publish(
@@ -204,8 +231,10 @@ class EvidenceStore(Index):
             require(
                 all(series[k] == scope[k] for k in ("interval", "price_type", "adjustment")), "Incompatible correction"
             )
-            old = self.read_market(project, prior["id"], scope["start"], scope["end"], 2**63 - 1)
-            changes = _changes(old["bars"], indexed, series)
+            old = self._source_rows(project, prior)
+            for bar in self._missing_history(project, prior, old, rows, itemgetter("time")):
+                _bar_changes(bar, indexed[bar["time"]])
+            changes = _changes(old, indexed, series)
         return self._publish(project, "catalog", instrument, series, rows, prior=prior, reason=reason, changes=changes)
 
     def read_market(self, project: str, key: str, start: int, end: int, cutoff: int) -> dict:
