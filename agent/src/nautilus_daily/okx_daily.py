@@ -16,7 +16,9 @@ from .exporter import _commit, _registered, attempt_path, receipt_dir, require_p
 
 def _private_state(root: Path, registry: Path, series: str, proof: Path) -> Path:
     state = registry / f".{identifier(series)}-okx"
-    require_private_inputs(root, registry, proof, state, state / "quotes", state / "market", state / "runs")
+    require_private_inputs(
+        root, registry, proof, state, state / "quotes", state / "market", state / "runs", state / "confirmations"
+    )
     return state
 
 
@@ -132,7 +134,7 @@ def _prepare(state: Path, day: date, first: date) -> None:
     if path.exists():
         return
     quotes = _quotes(state, day)
-    data = okx.snapshot(day, first, **_source(state))
+    data = okx.snapshot(day, first, confirmations=state / "confirmations", **_source(state))
     if len(quotes) < 24:
         for decision in _decisions(state, first, day, data):
             require(str(decision) in quotes, f"入场盘口尚未发布 {decision}")

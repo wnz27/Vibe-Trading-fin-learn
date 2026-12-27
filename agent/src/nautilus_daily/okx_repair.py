@@ -48,8 +48,9 @@ def _stage(args: argparse.Namespace, registry: Path, state: Path, target: Path, 
         shutil.copytree(state / "market", new / "market")
         if (state / "instrument.json").exists():
             shutil.copyfile(state / "instrument.json", new / "instrument.json")
-        if (state / "quotes").exists():
-            shutil.copytree(state / "quotes", new / "quotes")
+        for name in ("quotes", "confirmations"):
+            if (state / name).exists():
+                shutil.copytree(state / name, new / name)
         for key, quotes in changes.items():
             path = new / "market" / f"{key}.json"
             _save(path, dict(parse_record(path.read_bytes()), quotes=quotes))

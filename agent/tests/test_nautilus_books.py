@@ -82,7 +82,7 @@ def test_prepare_fills_only_missing_hours_and_keeps_full_day_separate(tmp_path, 
         return {str(t): [t + 9, "100", "101", "OKX"] for t in range(first, first + okx.DAY, okx.HOUR)}
 
     monkeypatch.setattr(okx_books, "history", history)
-    monkeypatch.setattr(okx, "snapshot", lambda day, first: {"day": str(day)})
+    monkeypatch.setattr(okx, "snapshot", lambda day, first, **kw: {"day": str(day)})
     saved = [START + okx.HOUR + 10, "98", "99", "OKX"]
     (tmp_path / "quotes").mkdir()
     (tmp_path / "quotes" / f"{START + okx.HOUR}.json").write_text(json.dumps({"quote": saved}))
@@ -104,7 +104,7 @@ def test_no_eligible_book_does_not_seal_or_consume_attempt(tmp_path, monkeypatch
         raise HTTPError("archive", 404, "pending", {}, None)
 
     monkeypatch.setattr(okx_books, "history", unavailable)
-    monkeypatch.setattr(okx, "snapshot", lambda day, first: {"day": str(day)})
+    monkeypatch.setattr(okx, "snapshot", lambda day, first, **kw: {"day": str(day)})
     monkeypatch.setattr(okx_daily, "_decisions", lambda *args: [START + okx.DAY], raising=False)
     with pytest.raises(Invalid, match="盘口"):
         okx_daily._prepare(tmp_path, DAY, DAY)
@@ -112,6 +112,28 @@ def test_no_eligible_book_does_not_seal_or_consume_attempt(tmp_path, monkeypatch
     monkeypatch.setattr(okx_daily, "_decisions", lambda *args: [], raising=False)
     okx_daily._prepare(tmp_path, DAY, DAY)
     assert json.loads((tmp_path / "market" / f"{DAY}.json").read_bytes())["quotes"] == {}
+
+
+def test_late_mark_cannot_be_frozen_as_on_time_by_the_daily_retry(tmp_path, monkeypatch):
+    from src.nautilus_daily import okx_books
+    from tests import evidence_daily_sample as sample
+
+    def feed(endpoint, **params):
+        rows = sample._feed(endpoint, **params)
+        if "history-mark" in endpoint and params["after"] == sample.BEGIN + okx.DAY:
+            rows[0][-1] = confirmed
+        return rows
+
+    okx_daily.register_instrument(tmp_path, okx.definition(sample.FILTERS))
+    monkeypatch.setattr(okx_books, "history", sample._books)
+    monkeypatch.setattr(okx, "fetch", feed)
+    confirmed = "0"
+    with pytest.raises(Invalid, match="未确认"):
+        okx_daily._prepare(tmp_path, sample.FIRST, sample.FIRST)
+    confirmed = "1"
+    with pytest.raises(Invalid, match="迟到"):
+        okx_daily._prepare(tmp_path, sample.FIRST, sample.FIRST)
+    assert not (tmp_path / "market" / f"{sample.FIRST}.json").exists()
 
 
 def test_exact_update_limits_and_minimum_tick(monkeypatch):
@@ -233,7 +255,7 @@ def test_staged_repair_reuses_prefix_and_rejects_invalid_pointer(tmp_path):
     prefix = registry / args.series / str(DAY)
     prefix.mkdir(parents=True)
     (prefix / "original.json").write_bytes(b"{}")
-    for part in ("market", "quotes"):
+    for part in ("market", "quotes", "confirmations"):
         (state / part).mkdir(parents=True)
         (state / part / f"{second}.json").write_text('{"quotes": {}}')
     assert okx_repair.refresh(args, registry, state) == registry
@@ -243,6 +265,7 @@ def test_staged_repair_reuses_prefix_and_rejects_invalid_pointer(tmp_path):
         okx_repair._stage(args, registry, state, target, changes)
     assert (target / args.series / str(DAY) / "original.json").read_bytes() == b"{}"
     assert (target / state.name / "quotes" / f"{second}.json").exists()
+    assert (target / state.name / "confirmations" / f"{second}.json").exists()
     assert json.loads((target / state.name / "market" / f"{second}.json").read_bytes())["quotes"] == changes[str(second)]
     pointer = target.parent / "current.json"
     pointer.write_text(json.dumps({"chain": target.name}))

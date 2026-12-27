@@ -26,7 +26,9 @@ def test_paged_candles_exclude_earlier_rows_and_use_base_volume(monkeypatch):
         [bar(0)[:6] + ["NaN", "5", "1"]],
     ],
 )
-def test_missing_or_unconfirmed_candle_fails(monkeypatch, rows):
+def test_missing_or_unconfirmed_candle_fails(monkeypatch, tmp_path, rows):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path / ".vibe-trading"))
     monkeypatch.setattr(okx, "fetch", lambda *a, **kw: rows)
     with pytest.raises(ValueError):
         okx.candles(0, 60000, "1m")

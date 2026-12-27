@@ -2,12 +2,15 @@
 
 import json
 import re
+import time
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .contract import Record, digest, number, require, start
+from .contract import Record, digest, number, parse_record, require, start
+from .exporter import _commit
 
 # Original P1 binding. Only series without an explicit instrument use these filters.
 INSTRUMENT = "BTC-USDT-SWAP"
@@ -105,8 +108,10 @@ def _closed(row: list, stamp: int, mark: bool, instrument: Record) -> Record:
     o, high, low, c = map(Decimal, row[1:5])
     require(all(x.is_finite() for x in (o, high, low, c)), "行情非有限数")
     require(0 < low <= min(o, c) <= max(o, c) <= high, "行情范围无效")
+    raw_volume = base_volume = None
     if not mark:
-        raw, volume = Decimal(row[5]), Decimal(row[6])
+        raw_volume, base_volume = row[5:7]
+        raw, volume = Decimal(raw_volume), Decimal(base_volume)
         require(
             raw.is_finite()
             and volume.is_finite()
@@ -123,36 +128,96 @@ def _closed(row: list, stamp: int, mark: bool, instrument: Record) -> Record:
         low=row[3],
         close=row[4],
         confirmed=True,
-        raw_volume=None if mark else row[5],
-        volume=None if mark else row[6],
+        raw_volume=raw_volume,
+        volume=base_volume,
     )
 
 
-def market_rows(instrument: Record, begin: int, end: int, *, bar: str = "1m", mark: bool = False) -> list[Record]:
+def _first_observation(path: Path, observed: int) -> int:
+    """Preserve the first observation even across simultaneous or interrupted retries."""
+    try:
+        _commit(path, {"observed_at": observed})
+    except FileExistsError:
+        return parse_record(path.read_bytes())["observed_at"]
+    return observed
+
+
+def _observe_page(directory: Path, page: list, begin: int, end: int, period: int) -> int:
+    """Remember every post-close rejection before validation can fail on the first row."""
+    observed = time.time_ns() // 1_000_000
+    for row in page:
+        stamp = int(row[0])
+        if row[-1] == "0" and begin <= stamp < end and stamp + period <= observed:
+            _first_observation(directory / f"{stamp}.json", observed)
+    return observed
+
+
+def _availability(directory: Path, row: Record, period: int, observed: int) -> int | None:
+    stamp = row["time"]
+    rejected = directory / f"{stamp}.json"
+    if not rejected.exists():
+        # A first confirmed historical observation follows the P1 close convention.
+        return stamp + period
+    if observed <= parse_record(rejected.read_bytes())["observed_at"]:
+        return None
+    return _first_observation(directory / f"{stamp}-{digest(row)}.json", observed)
+
+
+def _confirmation_root() -> Path:
+    try:
+        from src.config.paths import get_runtime_root
+    except ModuleNotFoundError as exc:
+        # Standalone v2 has no Vibe settings dependencies. The daily producer
+        # supplies its own private registry instead of using this default.
+        if exc.name != "pydantic":
+            raise
+        return Path.home() / ".vibe-trading" / "okx-confirmations"
+    return get_runtime_root() / "okx-confirmations"
+
+
+def market_rows(
+    instrument: Record, begin: int, end: int, *, bar: str = "1m", mark: bool = False, confirmations: Path | None = None
+) -> list[Record]:
     """Collect a full opening-time grid for publication, retaining source quantities."""
     check_swap(instrument)
-    endpoint = "market/history-mark-price-candles" if mark else "market/history-candles"
+    endpoint, limit = ("history-mark-price-candles", 100) if mark else ("history-candles", 300)
     period = BAR_MS[bar]
     require(begin < end and begin % period == end % period == 0, "行情区间不匹配")
+    stream = (confirmations or _confirmation_root()) / f"{instrument['symbol']}-{bar}-{endpoint}"
     result = []
     while end > begin:
-        page = fetch(endpoint, instId=instrument["symbol"], bar=bar, after=end, limit=100 if mark else 300)
+        page = fetch(f"market/{endpoint}", instId=instrument["symbol"], bar=bar, after=end, limit=limit)
         require(page, f"缺少行情 {end}")
+        observed = _observe_page(stream, page, begin, end, period)
         for row in page:
             if int(row[0]) < begin:
                 require(end == begin, "行情缺少开始边界")
                 break
             end -= period
-            result.append(_closed(row, end, mark, instrument))
+            closed = _closed(row, end, mark, instrument)
+            closed["available_at"] = _availability(stream, closed, period, observed)
+            result.append(closed)
     return result[::-1]
 
 
 def candles(
-    begin: int, end: int, bar: str, *, mark: bool = False, instrument: Record = DEFAULT, contracts: list | None = None
+    begin: int,
+    end: int,
+    bar: str,
+    *,
+    mark: bool = False,
+    instrument: Record = DEFAULT,
+    contracts: list | None = None,
+    available_at: list | None = None,
+    confirmations: Path | None = None,
 ) -> list:
     """Retain P1's close-stamped tuple format and a separate original volume column."""
-    rows = market_rows(instrument, begin, end, bar=bar, mark=mark)
+    rows = market_rows(instrument, begin, end, bar=bar, mark=mark, confirmations=confirmations)
     period = BAR_MS[bar]
+    for row in rows:
+        require(row["available_at"] == row["time"] + period, f"K 线确认迟到或时点未知 {row['time']}")
+    if available_at is not None:
+        available_at.extend(r["available_at"] for r in rows)
     if contracts is not None:
         contracts.extend(r["raw_volume"] for r in rows)
     return [[r["time"] + period, r["open"], r["high"], r["low"], r["close"], r["volume"] or "0"] for r in rows]
@@ -180,22 +245,33 @@ def quote(hour: int, instrument: Record = DEFAULT) -> list:
     return [stamp, bid, ask, "OKX"]
 
 
-def snapshot(day: date, first: date, instrument: Record = DEFAULT) -> Record:
+def snapshot(day: date, first: date, instrument: Record = DEFAULT, *, confirmations: Path | None = None) -> Record:
     """Freeze one research day and acquire indicator warmup only once."""
     (item,) = fetch("public/instruments", instId=instrument["symbol"], instType="SWAP")
     require(definition(item) == instrument, "OKX 合约规格变化，请另建序列")
     begin = int(start(day).timestamp()) * 1000
     raw: Record = {"warmup": [], "trades": []}
+    available: Record = {"warmup": [], "trades": [], "marks": []}
+
+    def stream(key: str, start: int, end: int, bar: str) -> list:
+        return candles(
+            start,
+            end,
+            bar,
+            mark=key == "marks",
+            instrument=instrument,
+            contracts=raw.get(key),
+            available_at=available[key],
+            confirmations=confirmations,
+        )
+
     return dict(
         day=str(day),
         instrument=item,
         contracts=raw,
+        available_at=available,
         funding=settlements(begin, instrument),
-        warmup=(
-            candles(begin - 90 * DAY, begin, "1H", instrument=instrument, contracts=raw["warmup"])
-            if day == first
-            else []
-        ),
-        trades=candles(begin, begin + DAY, "1m", instrument=instrument, contracts=raw["trades"]),
-        marks=candles(begin, begin + DAY, "1m", mark=True, instrument=instrument),
+        warmup=stream("warmup", begin - 90 * DAY, begin, "1H") if day == first else [],
+        trades=stream("trades", begin, begin + DAY, "1m"),
+        marks=stream("marks", begin, begin + DAY, "1m"),
     )
