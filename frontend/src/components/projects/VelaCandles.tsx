@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OHLCV, Vela } from "@luxalgo/vela";
 import { compareBars, fields, utc, type LinkedEvidence, type Reading } from "@/lib/evidence";
@@ -15,62 +15,74 @@ function reading(bar: OHLCV): Reading {
 
 type Props = {
   view: LinkedEvidence;
-  page: Reading[];
+  page: LinkedEvidence["bars"];
   first: number;
   compareCursor: (index: number, candle: Reading) => void;
-  selected: number;
+  selection: { index: number; missing: boolean };
   choose: (index: number) => void;
 };
 
-export function VelaCandles({ view, first, page, compareCursor, selected, choose }: Props) {
-  const { t } = useTranslation("evidence");
-  const host = useRef<HTMLDivElement>(null);
-  const output = useRef<HTMLOutputElement>(null);
-  const [chart, setChart] = useState<Vela>();
-  const [failed, setFailed] = useState(false);
+function numericCandles({ view, page, first, compareCursor }: Props) {
+  const data = page.map(bar => ({
+    time: bar.time, open: Number(bar.open), high: Number(bar.high),
+    low: Number(bar.low), close: Number(bar.close),
+    volume: bar.volume == null ? undefined : Number(bar.volume),
+  }));
+  // Refuse values that cannot round-trip before rendering.
+  const numeric = data.map(reading);
+  const loss = compareBars(view.snapshot_id, page, page, page, numeric);
+  if (loss) {
+    const index = page.findIndex(bar => bar.time === loss.time);
+    compareCursor(first + index, numeric[index]);
+    throw new Error("Vela precision loss");
+  }
+  return data;
+}
 
+function bindChart(chart: Vela, { view, first, page, choose }: Props, show: (bar: OHLCV | null) => void) {
+  if (!chart.market.offline || chart.market.timeframe !== view.series.interval ||
+      chart.market.symbol !== view.instrument.id) throw new Error("Unexpected Vela market");
+  chart.renderer.set({ timezone: view.instrument.timezone, indicatorValues: false });
+  chart.renderer.onClick(({ time }) => {
+    const index = page.findIndex(bar => bar.time === time);
+    if (index >= 0) choose(first + index);
+  });
+  chart.renderer.onCrosshairMove(({ ohlc }) => show(ohlc));
+}
+
+function useReadout({ page, first, compareCursor }: Props) {
+  const { t } = useTranslation("evidence");
+  const output = useRef<HTMLOutputElement>(null);
+  const show = useCallback((bar: OHLCV | null, empty = t("hover")) => {
+    if (!output.current) return;
+    const index = page.findIndex(item => item.time === bar?.time);
+    if (!bar || index < 0) {
+      output.current.value = empty;
+      return;
+    }
+    const candle = reading(bar);
+    output.current.value = [utc(candle.time), ...fields.map(key => candle[key] ?? t("none"))].join(" · ");
+    compareCursor(first + index, candle);
+  }, [page, compareCursor, first, t]);
+  return { output, show };
+}
+
+function useChart(props: Props, show: (bar: OHLCV | null) => void) {
+  const { view, page, first, compareCursor, choose } = props;
+  const host = useRef<HTMLDivElement>(null);
+  const [chart, setChart] = useState<Vela>();
+  const [frame, setFrame] = useState<readonly OHLCV[]>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
     let instance: Vela | undefined;
     async function load() {
-      const data = page.map(bar => ({
-        time: bar.time, open: Number(bar.open), high: Number(bar.high),
-        low: Number(bar.low), close: Number(bar.close),
-        volume: bar.volume == null ? undefined : Number(bar.volume),
-      }));
-      // Vela takes numeric candles. Refuse values that cannot round-trip before rendering.
-      const numeric = data.map(reading);
-      const loss = compareBars(view.snapshot_id, page, page, page, numeric);
-      if (loss) {
-        const index = page.findIndex(bar => bar.time === loss.time);
-        compareCursor(first + index, numeric[index]);
-        setFailed(true);
-        return;
-      }
-      const { Vela } = await import("@luxalgo/vela");
-      if (!active) return;
-      instance = new Vela(host.current!, {
-        data, symbol: view.instrument.id, timeframe: view.series.interval, live: false, volume: view.series.price_type !== "mark",
-        drawings: false, animations: false, priceStyle: "candles", visibleRange: "ALL", height: 280,
-        theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
-      });
+      const { evidenceChart } = await import("./evidenceChart");
+      if (!active || !host.current) return;
+      instance = evidenceChart(host.current, view, numericCandles(props), setFrame);
       await instance.ready();
       if (!active) return;
-      if (!instance.market.offline || instance.market.timeframe !== view.series.interval ||
-          instance.market.symbol !== view.instrument.id) throw new Error("Unexpected Vela market");
-      instance.renderer.set("timezone", view.instrument.timezone);
-      instance.renderer.onClick(({ time }) => {
-        const index = page.findIndex(bar => bar.time === time);
-        if (index >= 0) choose(first + index);
-      });
-      instance.renderer.onCrosshairMove(({ ohlc }) => {
-        if (!ohlc || !output.current) return;
-        // Update at pointer speed directly from the renderer, including missing mark volume.
-        const bar = reading(ohlc);
-        output.current.value = [utc(bar.time), ...fields.map(key => bar[key] ?? t("none"))].join(" · ");
-        const index = page.findIndex(item => item.time === bar.time);
-        if (index >= 0) compareCursor(first + index, bar);
-      });
+      bindChart(instance, props, show);
       setChart(instance);
     }
     load().catch(() => { if (active) setFailed(true); });
@@ -78,18 +90,30 @@ export function VelaCandles({ view, first, page, compareCursor, selected, choose
       active = false;
       instance?.destroy();
     };
-  }, [view, page, first, compareCursor, choose, t]);
+  }, [view, page, first, compareCursor, choose, show]);
+  return { host, chart, frame, failed };
+}
 
-  useEffect(() => {
-    const bar = view.bars[selected];
-    chart?.renderer.setExternalCrosshair(bar.time, Number(bar.close));
-  }, [chart, selected, view]);
+export function VelaCandles(props: Props) {
+  const { view, selection } = props;
+  const { t } = useTranslation("evidence");
+  const { output, show } = useReadout(props);
+  const { host, chart, frame, failed } = useChart(props, show);
+
+  useLayoutEffect(() => {
+    if (!chart || !frame) return;
+    const time = selection.missing ? null : view.bars[selection.index].time;
+    const bar = frame.find(item => item.time === time) ?? null;
+    if (bar) chart.renderer.setExternalCrosshair(bar.time, bar.close);
+    else chart.renderer.setExternalCrosshair(null);
+    show(bar, t("missing"));
+  }, [chart, frame, selection, view, show, t]);
 
   return <div dir="ltr">
     <p className="mb-1 break-all">Vela · {view.instrument.venue} · {view.series.interval} · {view.instrument.timezone}
       {" · "}{view.series.adjustment} · {view.instrument.quote} / {view.instrument.unit} · {view.snapshot_id}</p>
     <div ref={host} className="h-[280px]" />
-    {chart && <output ref={output} aria-label="Vela" className="block p-1 font-mono">{t("hover")}</output>}
+    {chart && frame && <output ref={output} aria-label="Vela" className="block p-1 font-mono">{t("hover")}</output>}
     {failed && <p role="alert" className="text-warning">Vela · {t("failure")}</p>}
   </div>;
 }

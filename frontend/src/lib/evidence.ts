@@ -34,8 +34,8 @@ export type LinkedEvidence = Omit<Choice, "in_run"> & Selection & Revision & {
     expected: number; actual: number; duplicates: number;
     closures: (Period & { status: "closed" | "halt" | "break" })[];
   };
-  bars: (Reading & { close_time: number; available_at: number; published_at: number; raw_volume: string | null; trade_date: string })[];
-  engine: Reading[]; engine_error?: string; original_engine?: Reading[];
+  bars: (TimedReading & { available_at: number; published_at: number | null; raw_volume: string | null; trade_date: string })[];
+  engine: TimedReading[]; engine_error?: string; original_engine?: TimedReading[];
   run: null | {
     run_id: string; path_id: string; freeze_id: string; engine: string; strategy_version: string;
     parameters: Record<string, unknown>; series_id: string; study_date: string; revision: number;
@@ -54,30 +54,32 @@ export type EvidenceResponse = LinkedEvidence | { status: "unlinked" | "unavaila
 
 export const fields = ["open", "high", "low", "close", "volume"] as const;
 export type Reading = { time: number; open: string; high: string; low: string; close: string; volume: string | null };
+export type TimedReading = Reading & { close_time: number };
 
 function canonical(value: string | number | null | undefined) {
   if (typeof value !== "string" || !value.includes(".")) return value;
   return value.replace(/0+$/, "").replace(/\.$/, "");
 }
 
-// Compare as decimals, never by rounding to JavaScript's floating point precision.
-// An absent row differs from a mark bar's explicit null volume.
-export function compareBars(snapshot: string, expected: Reading[], vibe: Reading[], engine: Reading[], vela?: Reading[]) {
-  const count = Math.max(expected.length, vibe.length, engine.length, vela?.length ?? 0);
-  for (let i = 0; i < count; i++) {
-    for (const field of ["time", ...fields] as const) {
-      const want = expected[i]?.[field];
-      const vibeValue = vibe[i]?.[field];
-      const engineValue = engine[i]?.[field];
-      const velaValue = vela?.[i]?.[field];
-      if (canonical(want) !== canonical(vibeValue) || canonical(want) !== canonical(engineValue) ||
-          (vela && canonical(want) !== canonical(velaValue))) {
-        return {
-          snapshot, time: expected[i]?.time ?? vibe[i]?.time ?? engine[i]?.time ?? vela?.[i].time,
-          field, expected: want, vibe: vibeValue, engine: engineValue, vela: velaValue,
-        };
-      }
+function compareCandle(i: number, expected: TimedReading[], vibe: TimedReading[], engine: TimedReading[], vela?: Reading[]) {
+  // An absent candle differs from a mark bar's explicit null volume.
+  for (const field of ["time", "close_time", ...fields] as const) {
+    const want = expected[i]?.[field];
+    const values = [vibe[i]?.[field], engine[i]?.[field]];
+    if (vela && field !== "close_time") values.push(vela[i]?.[field]);
+    if (values.some(value => canonical(value) !== canonical(want))) {
+      return { field, expected: want, vibe: values[0], engine: values[1], vela: values[2] };
     }
+  }
+}
+
+// Compare as decimals, never by rounding to JavaScript's floating point precision.
+export function compareBars(snapshot: string, expected: TimedReading[], vibe: TimedReading[], engine: TimedReading[], vela?: Reading[]) {
+  const chart = vela ?? [];
+  const count = Math.max(expected.length, vibe.length, engine.length, chart.length);
+  for (let i = 0; i < count; i++) {
+    const difference = compareCandle(i, expected, vibe, engine, vela);
+    if (difference) return { snapshot, time: (expected[i] ?? vibe[i] ?? engine[i] ?? chart[i]).time, ...difference };
   }
   return null;
 }

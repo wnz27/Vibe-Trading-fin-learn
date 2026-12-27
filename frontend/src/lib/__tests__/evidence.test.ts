@@ -1,8 +1,19 @@
 import { compareBars, type Reading } from "../evidence";
 
-const one = { time: 0, open: "100", high: "103", low: "98", close: "101", volume: "0.12" };
-const two = { time: 60_000, open: "101", high: "102", low: "99", close: "100", volume: "0.05" };
+const one = { time: 0, close_time: 60_000, open: "100", high: "103", low: "98", close: "101", volume: "0.12" };
+const two = { time: 60_000, close_time: 120_000, open: "101", high: "102", low: "99", close: "100", volume: "0.05" };
 const expected = [one, two];
+
+it("checks Vibe and v2 close times independently, without inventing a Vela close time", () => {
+  const early = [one, { ...two, close_time: two.time }];
+  const candles = expected.map(({ time, open, high, low, close, volume }) => ({ time, open, high, low, close, volume }));
+  expect(compareBars("S1", expected, expected, early, candles)).toEqual({
+    snapshot: "S1", time: 60000, field: "close_time", expected: 120000, vibe: 120000, engine: 60000, vela: undefined,
+  });
+  expect(compareBars("S1", expected, early, expected, candles)).toMatchObject({ field: "close_time", vibe: 60000 });
+  expect(compareBars("S1", expected, early, early, candles)).toMatchObject({ field: "close_time", expected: 120000 });
+  expect(compareBars("S1", expected, expected, expected, candles)).toBeNull();
+});
 
 it.each<[string, Reading[], string]>([
   ["shifted minute", [{ ...one, time: 60000 }, two], "time"],

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { compareBars } from "../src/lib/evidence.ts";
+import { compareBars, utc } from "../src/lib/evidence.ts";
 
 const [url, fixture] = process.argv.slice(2);
 const expected = JSON.parse(readFileSync(fixture, "utf8"));
@@ -26,6 +26,35 @@ async function markdown() {
   return result.body();
 }
 
+function parseCandle([timestamp, open, high, low, close, volume]) {
+  return { time: Date.parse(timestamp.replace(" ", "T")), open, high, low, close, volume: volume === "N/A" ? null : volume };
+}
+
+function parseTimed([timestamp, closeTime, ...values]) {
+  return { ...parseCandle([timestamp, ...values]), close_time: Date.parse(closeTime.replace(" ", "T")) };
+}
+
+async function checkSelection(panel, sample, index, rows) {
+  const { snapshot_id, fill, bars } = sample;
+  const output = panel.locator('output[aria-label="Vela"]');
+  async function check(bar) {
+    // Read immediately after the click, before any new mouse movement over the plot.
+    const vela = parseCandle((await output.textContent()).split(" · "));
+    const cells = await panel.locator('tbody tr[aria-selected="true"] td').allTextContents();
+    assert.equal(compareBars(snapshot_id, [bar], [parseTimed(cells)], [parseTimed(cells.slice(7))], [vela]), null);
+  }
+  const previous = bars[index - 1];
+  const point = rows.find(row => row.time === previous.time);
+  await page.mouse.move(point.x, point.y);
+  assert.equal(parseCandle((await output.textContent()).split(" · ")).time, previous.time);
+  await panel.getByRole("button", { name: `#${fill.sequence} · ${utc(fill.time)} ·` }).click();
+  await check(bars[index]);
+  await panel.locator("tbody tr").filter({ has: page.locator("td:first-child", { hasText: utc(previous.time) }) })
+    .locator("td").first().click();
+  await check(previous);
+  console.log(JSON.stringify({ fill, candle: bars[index].time, table: previous.time }));
+}
+
 async function inspect(sample) {
   const { snapshot_id, instrument, interval, price_type, adjustment, unit, bars } = sample;
   const panel = dialog.locator(`[data-snapshot="${snapshot_id}"]`);
@@ -33,13 +62,12 @@ async function inspect(sample) {
   const actual = await panel.evaluate(element => ({ ...element.dataset }));
   assert.deepEqual({ ...actual }, { snapshot: snapshot_id, instrument, interval, priceType: price_type, adjustment, unit });
   const vibe = [], engine = [], vela = [];
+  const index = sample.fill ? bars.findIndex(bar => bar.time < sample.fill.time && sample.fill.time <= bar.close_time) : -1;
+  if (sample.run_id) assert(index > 0, "Expected a simulated fill and a previous candle");
   for (;;) {
     await panel.locator('output[aria-label="Vela"]').waitFor();
     await panel.getByRole("application").scrollIntoViewIfNeeded();
     const rows = await panel.evaluate(element => {
-      const parse = ([timestamp, open, high, low, close, volume]) => ({
-        time: Date.parse(timestamp.replace(" ", "T")), open, high, low, close, volume: volume === "N/A" ? null : volume,
-      });
       const rows = [...element.querySelectorAll("tbody tr")].map(row => [...row.cells].map(cell => cell.textContent));
       const chart = element.querySelector("canvas");
       const output = element.querySelector('output[aria-label="Vela"]');
@@ -54,14 +82,16 @@ async function inspect(sample) {
         }));
         const values = output.value.split(" · ");
         if (values.length !== 6) continue;
-        const row = parse(values);
-        if (readings.at(-1)?.time !== row.time) readings.push(row);
+        if (readings.at(-1)?.values[0] !== values[0]) readings.push({ values, x, y });
+        readings.at(-1).right = x;
       }
-      return { vibe: rows.map(row => parse(row.slice(0, 6))), engine: rows.map(row => parse(row.slice(6, 12))), vela: readings };
+      return { rows, readings };
     });
-    vibe.push(...rows.vibe);
-    engine.push(...rows.engine);
-    vela.push(...rows.vela);
+    const chart = rows.readings.map(({ values, x, y, right }) => ({ ...parseCandle(values), x: (x + right) / 2, y }));
+    if (index >= vibe.length && index < vibe.length + rows.rows.length) await checkSelection(panel, sample, index, chart);
+    vibe.push(...rows.rows.map(row => parseTimed(row)));
+    engine.push(...rows.rows.map(row => parseTimed(row.slice(7))));
+    vela.push(...chart);
     const next = panel.getByRole("button", { name: "Next" });
     if (await next.isDisabled()) break;
     await next.click();
