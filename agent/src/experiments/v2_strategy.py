@@ -84,15 +84,25 @@ class MinuteLiquidity(Impact):
             self.minute = now
             self.available = align(bar.volume.as_decimal() * self.costs.participation, s.rules.step, False)
         buy = order.side == OrderSide.BUY
+        price = self._price(instrument, order, bar, buy, bid, ask)
+        if price is not None:
+            self._liquidity(book, instrument, order, price, buy, now)
+        return book
+
+    def _price(self, instrument, order, bar, buy, bid, ask):
         if isinstance(order, LimitOrder):
             touch = ask if buy else bid
             if touch is None or touch == order.price:
-                return book
+                return None
             price = order.price
         else:
             base = bar.close.as_decimal()
-            px = align(base * (1 + self.rate if buy else 1 - self.rate), s.rules.tick, buy)
+            px = align(base * (1 + self.rate if buy else 1 - self.rate), self.strategy.rules.tick, buy)
             price = Price.from_decimal_dp(px, instrument.price_precision)
+        return price
+
+    def _liquidity(self, book, instrument, order, price, buy, now):
+        s = self.strategy
         size = min(self.available, order.leaves_qty.as_decimal())
         if size:
             self.available -= size
@@ -108,7 +118,6 @@ class MinuteLiquidity(Impact):
                         sequence=i,
                         ts_event=now,
                     )
-        return book
 
 
 class Comparison(Short):
@@ -144,7 +153,7 @@ class Comparison(Short):
 
     def _decide(self, event):
         ts = event["ts"]
-        if self.active or self.vault.halted or self.vault.pending or ts >= self.trial.stop:
+        if any((self.active, self.vault.halted, self.vault.pending, ts >= self.trial.stop)):
             reason = "end" if ts >= self.trial.stop else "halted" if self.vault.halted else "busy"
             self.events.append(dict(ts=ts, kind="skip", group=ts, reason=reason))
             return
@@ -164,20 +173,7 @@ class Comparison(Short):
             self.record(ts, "skip", reason="end" if ts >= self.trial.stop else "insufficient_margin")
             return
         buy = self.side > 0
-        if self.arm == "A":
-            plan = self.rules.split(
-                free,
-                self.cash(),
-                self.side,
-                Decimal(bid if buy else ask),
-                self.signal["price"],
-                self.signal["atr"],
-                self.target,
-            )
-        else:
-            price = Decimal(ask if buy else bid)
-            qty = align(self.target / price, self.rules.step, False)
-            plan = [(price, qty)] if self.rules.minimum <= qty <= self.rules.maximum else []
+        plan = self._entry_plan(free, buy, bid, ask)
         if not plan:
             self.active = False
             self.record(ts, "skip", reason="contract_limits")
@@ -192,6 +188,25 @@ class Comparison(Short):
         )
         if self.arm == "A":
             self._alert("expire", ts + 2 * HOUR)
+        self._send_entries(ts, plan, buy)
+
+    def _entry_plan(self, free, buy, bid, ask):
+        if self.arm == "A":
+            return self.rules.split(
+                free,
+                self.cash(),
+                self.side,
+                Decimal(bid if buy else ask),
+                self.signal["price"],
+                self.signal["atr"],
+                self.target,
+            )
+        else:
+            price = Decimal(ask if buy else bid)
+            qty = align(self.target / price, self.rules.step, False)
+            return [(price, qty)] if self.rules.minimum <= qty <= self.rules.maximum else []
+
+    def _send_entries(self, ts, plan, buy):
         for i, (price, qty) in enumerate(plan, 1):
             args = (
                 self.item.id,

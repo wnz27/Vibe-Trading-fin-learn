@@ -55,6 +55,57 @@ class FrozenTape(Tape):
         return self.raw_funding_ms[ts] * MS
 
 
+def _open_stream(objects, data, purpose, instrument, start, end):
+    identity, metadata = data["identity"], data["metadata"]
+    require(digest(identity) == data["id"] and identity["instrument"] == instrument, f"{purpose} 输入身份不一致")
+    path = Path(objects) / data["id"]
+    series = identity["series"]
+    begin = start - 90 * DAY if purpose == "warmup" else start
+    until = start if purpose == "warmup" else end
+    aux = purpose in {"book", "funding"}
+    require(
+        series["source"] == "OKX" and series["start"] == begin // MS and series["end"] == until // MS + int(aux),
+        f"{purpose} 覆盖区间不一致",
+    )
+    if aux:
+        rows = json.loads((path / "records.json").read_bytes())
+        check = digest({"rows": rows})
+        require(
+            data["kind"] == purpose and check == identity["checksum"] == metadata["records_checksum"],
+            f"{purpose} 记录损坏",
+        )
+        return rows, check, None
+    return _load_bars(path, data, purpose, begin, until)
+
+
+def _availability(purpose, begin, until, period, bars, details):
+    for ts, bar, detail in zip(range(begin, until, period), bars, details, strict=True):
+        require(
+            bar.ts_event == ts and bar.ts_init == ts + period and detail["available_at"] * MS <= ts + period,
+            f"{purpose} 未及时可用 {ts // MS}",
+        )
+
+
+def _load_bars(path, data, purpose, begin, until):
+    identity, metadata = data["identity"], data["metadata"]
+    instrument, series = identity["instrument"], identity["series"]
+    period = HOUR if purpose == "warmup" else MINUTE
+    require(
+        data["kind"] == "catalog"
+        and not metadata["gaps"]
+        and metadata["identity_checksum"] == catalog.checksum([instrument, series])
+        and series["interval"] == ("1m" if period == MINUTE else "1h")
+        and series["price_type"] == ("mark" if purpose == "mark" else "trade"),
+        f"{purpose} 行情缺口",
+    )
+    details = json.loads(catalog.verify_files(path, metadata))
+    native, bars = v2_catalog.load(path, instrument, series)
+    _availability(purpose, begin, until, period, bars, details)
+    check = catalog.checksum([v2_catalog.values(b, purpose == "mark") for b in bars])
+    require(check == metadata["checksum"], f"{purpose} 回放读入校验失败")
+    return bars, check, native
+
+
 def _inputs(objects, inputs, parameters):
     instrument = inputs["trade"]["identity"]["instrument"]
     require(instrument["id"] in {"BTC-USDT-SWAP.OKX", "ETH-USDT-SWAP.OKX"}, "仅支持 OKX BTC 、ETH 永续")
@@ -63,48 +114,11 @@ def _inputs(objects, inputs, parameters):
     require(start % DAY == 0 and start < end <= start + 245 * DAY and end % MINUTE == 0, "开发区间无效")
     streams, received = {}, {}
     for purpose in ("trade", "warmup", "mark", "book", "funding"):
-        data = inputs[purpose]
-        identity, metadata = data["identity"], data["metadata"]
-        require(digest(identity) == data["id"] and identity["instrument"] == instrument, f"{purpose} 输入身份不一致")
-        path = Path(objects) / data["id"]
-        series = identity["series"]
-        begin = start - 90 * DAY if purpose == "warmup" else start
-        until = start if purpose == "warmup" else end
-        aux = purpose in {"book", "funding"}
-        require(
-            series["source"] == "OKX" and series["start"] == begin // MS and series["end"] == until // MS + int(aux),
-            f"{purpose} 覆盖区间不一致",
+        streams[purpose], received[purpose], native = _open_stream(
+            objects, inputs[purpose], purpose, instrument, start, end
         )
-        if aux:
-            rows = json.loads((path / "records.json").read_bytes())
-            check = digest({"rows": rows})
-            require(
-                data["kind"] == purpose and check == identity["checksum"] == metadata["records_checksum"],
-                f"{purpose} 记录损坏",
-            )
-            streams[purpose], received[purpose] = rows, check
-            continue
-        period = HOUR if purpose == "warmup" else MINUTE
-        require(
-            data["kind"] == "catalog"
-            and not metadata["gaps"]
-            and metadata["identity_checksum"] == catalog.checksum([instrument, series])
-            and series["interval"] == ("1m" if period == MINUTE else "1h")
-            and series["price_type"] == ("mark" if purpose == "mark" else "trade"),
-            f"{purpose} 行情缺口",
-        )
-        details = json.loads(catalog.verify_files(path, metadata))
-        native, bars = v2_catalog.load(path, instrument, series)
-        for ts, bar, detail in zip(range(begin, until, period), bars, details, strict=True):
-            require(
-                bar.ts_event == ts and bar.ts_init == ts + period and detail["available_at"] * MS <= ts + period,
-                f"{purpose} 未及时可用 {ts // MS}",
-            )
-        check = catalog.checksum([v2_catalog.values(b, purpose == "mark") for b in bars])
-        require(check == metadata["checksum"], f"{purpose} 回放读入校验失败")
-        streams[purpose], received[purpose] = bars, check
-
-    spec = native.to_dict()
+        if purpose == "trade":
+            spec = native.to_dict()
     spec.update(margin_init=str(Decimal(1) / LEVERAGE), margin_maint=str(MAINTENANCE))
     item = CryptoPerpetual.from_dict(spec)
     rules = Rules(
@@ -140,8 +154,13 @@ def _inputs(objects, inputs, parameters):
         require(ts // MS == row["time"] <= row["available_at"] < (ts + HOUR) // MS, f"资金费不可用 {ts // MS}")
         tape.rates.append(FundingRateUpdate(item.id, Decimal(row["rate"]), ts, ts, interval=480))
         tape.raw_funding_ms[ts] = row["available_at"]
+    _quotes(tape, item, rules, streams["book"])
+    return tape, start, end, received
+
+
+def _quotes(tape, item, rules, rows):
     tape.arrivals = {}
-    for row in streams["book"]:
+    for row in rows:
         observed, at = row["time"] * MS, row["available_at"] * MS
         ts = observed // HOUR * HOUR
         bid, ask = Decimal(row["bid"]), Decimal(row["ask"])
@@ -164,7 +183,6 @@ def _inputs(objects, inputs, parameters):
             at,
             at,
         )
-    return tape, start, end, received
 
 
 STATUS = {
@@ -177,90 +195,118 @@ STATUS = {
 }
 
 
+class _OrderEvents:
+    """Map native order transitions onto stable per-path identifiers and quantities."""
+
+    def __init__(self):
+        self.orders = {}
+        self.trades = {}
+        self.remaining = {}
+        self.position = Decimal(0)
+        self.expired = set()
+        self.exiting = {}
+
+    def _reason(self, e, kind, entry):
+        if kind == "reject":
+            return "post_only" if "POST_ONLY" in e["reason"].upper() else "venue_rejection"
+        if entry:
+            return "expired" if e["group"] in self.expired else "remainder"
+        return "protection_canceled"
+
+    def translate(self, e, kind):
+        kind = STATUS.get(kind, kind)
+        role, key = e["role"], e["order"]
+        entry = role.startswith("entry")
+        info = dict(
+            order_id=self.orders.setdefault(key, f"o{len(self.orders) + 1}"),
+            leg="entry" if entry else "exit",
+            action=role,
+            tier=int(role[-1]) if entry else 0,
+        )
+        if kind == "submit":
+            self.remaining[key] = info["quantity"] = e["qty"]
+            if role == "cleanup":
+                info["reason"] = self.exiting[e["group"]]
+            if e.get("price") is not None:
+                info["price"] = e["price"]
+        elif kind == "update":
+            self.remaining[key] = e["leaves"]
+            info.update(quantity=e["total"], price=e["level"])
+        elif kind == "fill":
+            self.remaining[key] -= e["qty"]
+            info.update(
+                quantity=e["qty"],
+                price=e["price"],
+                role=e["liquidity"].lower(),
+                trade_id=self.trades.setdefault(e["trade"], f"t{len(self.trades) + 1}"),
+                before=self.position,
+                after=e["net"],
+                gross=e["gross"],
+                fee=e["fee"],
+                average=e["average"],
+            )
+            self.position = e["net"]
+        elif kind in ("reject", "cancel"):
+            info.update(quantity=self.remaining[key], reason=self._reason(e, kind, entry))
+        return kind, info
+
+
+def _signal(e, instrument, groups):
+    ts, kind = e["ts"], e["kind"]
+    direction = "long" if e["side"] == 1 else "short"
+    info = dict(direction=direction, price=e["price"], anchor=e["anchor"] // MS)
+    if kind != "pulse":
+        info.update(atr=e["atr"], filter_rate=e["filter_rate"], filter_visible_at=e["filter_visible_ns"] // MS)
+        if kind == "signal":
+            info["signal_id"] = f"{instrument}:{direction}:{ts // MS}"
+            groups[ts] = dict(signal_id=info["signal_id"], direction=direction)
+        else:
+            info["reason"], kind = kind, "filter"
+    return kind, info
+
+
+def _other_event(e, kind):
+    if kind == "rate":
+        return kind, dict(rate=e["rate"], available_at=e["visible_ns"] // MS)
+    if kind == "funding" and e["net"]:
+        return kind, dict(position=e["net"], mark=e["mark"], rate=e["rate"], amount=e["amount"])
+    if kind in ("topup", "withdraw"):
+        return "transfer", dict(amount=e["amount"], reason=kind)
+    if kind in ("plan", "quote", "skip", "protect"):
+        info = {k: v for k, v in e.items() if k not in ("kind", "ts", "group")}
+        if kind == "plan":
+            info["tiers"] = info.pop("legs")
+            info["unused"] = info.pop("loss")
+        if kind == "protect":
+            info["quantity"] = info.pop("qty")
+        return kind, info
+    return kind, None
+
+
+def _translate(e, instrument, groups, orders):
+    kind = e["kind"]
+    if kind == "expire":
+        orders.expired.add(e["group"])
+    elif kind in {"timeout", "protection_failed", "remainder"}:
+        orders.exiting[e["group"]] = kind
+    elif "side" in e:
+        return _signal(e, instrument, groups)
+    elif kind in STATUS or kind in ("submit", "arrive", "fill"):
+        return orders.translate(e, kind)
+    else:
+        return _other_event(e, kind)
+    return kind, None
+
+
 def _events(raw, instrument, start, end):
     """Publish stable business references instead of native order and trade IDs."""
-    groups, orders, remaining, trades = {}, {}, {}, {}
-    before = Decimal(0)
-    expired = set()
-    exiting = {}
+    groups, orders = {}, _OrderEvents()
     for e in raw:
-        ts, kind = e["ts"], e["kind"]
+        ts = e["ts"]
         if not start < ts <= end:
             continue
-        info = {}
-        if kind == "expire":
-            expired.add(e["group"])
-            continue
-        if kind in {"timeout", "protection_failed", "remainder"}:
-            exiting[e["group"]] = kind
-            continue
-        if "side" in e:
-            direction = "long" if e["side"] == 1 else "short"
-            info = dict(direction=direction, price=e["price"], anchor=e["anchor"] // MS)
-            if kind != "pulse":
-                info.update(atr=e["atr"], filter_rate=e["filter_rate"], filter_visible_at=e["filter_visible_ns"] // MS)
-                if kind == "signal":
-                    info["signal_id"] = f"{instrument}:{direction}:{ts // MS}"
-                    groups[ts] = dict(signal_id=info["signal_id"], direction=direction)
-                else:
-                    info["reason"], kind = kind, "filter"
-        elif kind == "rate":
-            info = dict(rate=e["rate"], available_at=e["visible_ns"] // MS)
-        elif kind == "funding":
-            if not e["net"]:
-                continue
-            info = dict(position=e["net"], mark=e["mark"], rate=e["rate"], amount=e["amount"])
-        elif kind in ("topup", "withdraw"):
-            info, kind = dict(amount=e["amount"], reason=kind), "transfer"
-        elif kind in ("plan", "quote", "skip", "protect"):
-            info = {k: v for k, v in e.items() if k not in ("kind", "ts", "group")}
-            if kind == "plan":
-                info["tiers"] = info.pop("legs")
-                info["unused"] = info.pop("loss")
-            if kind == "protect":
-                info["quantity"] = info.pop("qty")
-        elif kind in STATUS or kind in ("submit", "arrive", "fill"):
-            kind = STATUS.get(kind, kind)
-            role, key = e["role"], e["order"]
-            entry = role.startswith("entry")
-            info = dict(
-                order_id=orders.setdefault(key, f"o{len(orders) + 1}"),
-                leg="entry" if entry else "exit",
-                action=role,
-                tier=int(role[-1]) if entry else 0,
-            )
-            if kind == "submit":
-                remaining[key] = info["quantity"] = e["qty"]
-                if role == "cleanup":
-                    info["reason"] = exiting[e["group"]]
-                if e.get("price") is not None:
-                    info["price"] = e["price"]
-            elif kind == "update":
-                remaining[key] = e["leaves"]
-                info.update(quantity=e["total"], price=e["level"])
-            elif kind == "fill":
-                remaining[key] -= e["qty"]
-                info.update(
-                    quantity=e["qty"],
-                    price=e["price"],
-                    role=e["liquidity"].lower(),
-                    trade_id=trades.setdefault(e["trade"], f"t{len(trades) + 1}"),
-                    before=before,
-                    after=e["net"],
-                    gross=e["gross"],
-                    fee=e["fee"],
-                    average=e["average"],
-                )
-                before = e["net"]
-            elif kind in ("reject", "cancel"):
-                if kind == "reject":
-                    reason = "post_only" if "POST_ONLY" in e["reason"].upper() else "venue_rejection"
-                elif entry:
-                    reason = "expired" if e["group"] in expired else "remainder"
-                else:
-                    reason = "protection_canceled"
-                info.update(quantity=remaining[key], reason=reason)
-        else:
+        kind, info = _translate(e, instrument, groups, orders)
+        if info is None:
             continue
         if kind != "rate":
             info.update(groups.get(e.get("group"), {}))

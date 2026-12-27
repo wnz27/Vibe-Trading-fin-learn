@@ -41,15 +41,20 @@ def validate(parameters: dict) -> None:
         if type(value) is not type(default):
             raise ValueError(f"{key} 类型错误")
         if isinstance(value, str):
-            if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?", value):
-                raise ValueError(f"{key} 需为非负十进制数")
-            if key not in ("maker", "taker", "impact") and not Decimal(value):
-                raise ValueError(f"{key} 必须大于零")
-            if key in ("take", "impact") and Decimal(value) >= 1:
-                raise ValueError(f"{key} 比例须低于 1")
-            if key not in ("capital", "budget", "volume") and Decimal(value) > 1:
-                raise ValueError(f"{key} 比例不可超过 1")
+            _decimal_parameter(key, value)
     if not 1 <= parameters["parts"] <= 100 or not 1 <= parameters["latency_ms"] < 60000:
         raise ValueError("本金份数需为 1–100，延迟需为 1–59999 毫秒")
     if Decimal(parameters["capital"]) * 10**8 % parameters["parts"]:
         raise ValueError("每份本金须精确到 USDT 最小单位")
+
+
+def _decimal_parameter(key: str, value: str) -> None:
+    if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?", value):
+        raise ValueError(f"{key} 需为非负十进制数")
+    amount = Decimal(value)
+    if key not in ("maker", "taker", "impact") and not amount:
+        raise ValueError(f"{key} 必须大于零")
+    if key in ("take", "impact") and amount >= 1:
+        raise ValueError(f"{key} 比例须低于 1")
+    if key not in ("capital", "budget", "volume") and amount > 1:
+        raise ValueError(f"{key} 比例不可超过 1")
