@@ -133,10 +133,10 @@ class EvidenceStore(Index):
     def research_ranges(self, data: dict, cutoff: int) -> list[dict]:
         """Actual intervals supported by sealed observations at the filing's decision time."""
         scope = data["identity"]["series"]
+        if data["kind"] != "catalog":
+            return _event_ranges(disclosures.visible(data, self.records(data), cutoff), cutoff)
         if scope.get("coverage") in ("unavailable", "unknown"):
             return []
-        if data["kind"] != "catalog":
-            return _event_ranges(scope, cutoff)
         raw = catalog.verify_files(self.root / "objects" / data["id"], data["metadata"])
         ranges: list[dict] = []
         for bar in json.loads(raw):
@@ -167,7 +167,6 @@ class EvidenceStore(Index):
                 and data["identity"]["instrument"] == primary["identity"]["instrument"],
                 "Wrong research instrument",
             )
-            self.records(data)
             sources.append(data)
         inputs = [
             dict(snapshot_id=data["id"], purpose="research", ranges=self.research_ranges(data, cutoff))
@@ -292,9 +291,11 @@ def _changes(old: list[dict], after: dict[int, dict], series: dict) -> dict:
     return dict(start=min(changes), end=end, fields=sorted(set().union(*changes.values())))
 
 
-def _event_ranges(scope: dict, cutoff: int) -> list[dict]:
-    if scope["coverage"] == "partial" and "actual_start" not in scope:
-        return []
-    start = scope.get("actual_start", scope["start"])
-    end = min(scope.get("actual_end", scope["end"]), cutoff)
-    return [dict(start=start, end=end)] if start < end else []
+def _event_ranges(view: dict, cutoff: int) -> list[dict]:
+    start = view.get("actual_start", view["start"])
+    # Event timestamps are inclusive at the cutoff. Indexed ranges are half-open.
+    end = min(view.get("actual_end", view["end"]), cutoff + 1)
+    if view["coverage"] == "complete" or (view["coverage"] == "partial" and "actual_start" in view):
+        return [dict(start=start, end=end)] if start < end else []
+    instants = {r["available_at"] for r in view["records"] if start <= r["available_at"] < end}
+    return [dict(start=t, end=t + 1) for t in sorted(instants)]

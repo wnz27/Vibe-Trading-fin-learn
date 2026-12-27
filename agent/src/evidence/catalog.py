@@ -28,11 +28,7 @@ def _validate_metadata(instrument: dict, series: dict) -> None:
     if instrument.keys() - _INSTRUMENT or series.keys() - _SERIES:
         raise ValueError("unknown or private market fields")
     fields = {**instrument, **series}
-    for session in fields.pop("sessions", []):
-        if session.keys() - {"start", "end", "status", "trade_date"} or (
-            "trade_date" in session and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(session["trade_date"]))
-        ):
-            raise ValueError("unknown or private session fields")
+    _validate_sessions(fields.pop("sessions", []))
     factor = fields.pop("factor", {})
     if factor.keys() - {"version", "base_date", "published_at", "effective_at"}:
         raise ValueError("unknown or private factor fields")
@@ -41,6 +37,14 @@ def _validate_metadata(instrument: dict, series: dict) -> None:
             continue
         if not isinstance(value, str) or not re.fullmatch(r"[\w .+()&-]{1,128}", value):
             raise ValueError("invalid or private market label")
+
+
+def _validate_sessions(sessions: list[dict]) -> None:
+    for session in sessions:
+        if session.keys() - {"start", "end", "status", "trade_date"} or (
+            "trade_date" in session and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(session["trade_date"]))
+        ):
+            raise ValueError("unknown or private session fields")
 
 
 def _encode(value) -> bytes:
@@ -132,12 +136,18 @@ def _calendar(instrument: dict, series: dict) -> tuple[dict, list[dict]]:
     ):
         raise ValueError("invalid calendar or instrument validity")
     if instrument["product"] == "perpetual":
-        if start % period or end % period or series["adjustment"] != "na" or instrument["unit"] != instrument["base"]:
-            raise ValueError("incompatible perpetual series")
-        return {
-            t: (t + period, datetime.fromtimestamp(t / 1000, tz).date().isoformat()) for t in range(start, end, period)
-        }, []
+        return _perpetual_grid(instrument, series, period, tz), []
+    return _equity_grid(instrument, series, period, tz)
 
+
+def _perpetual_grid(instrument: dict, series: dict, period: int, tz: ZoneInfo) -> dict:
+    start, end = series["start"], series["end"]
+    if start % period or end % period or series["adjustment"] != "na" or instrument["unit"] != instrument["base"]:
+        raise ValueError("incompatible perpetual series")
+    return {t: (t + period, datetime.fromtimestamp(t / 1000, tz).date().isoformat()) for t in range(start, end, period)}
+
+
+def _equity_grid(instrument: dict, series: dict, period: int, tz: ZoneInfo) -> tuple[dict, list[dict]]:
     if (
         instrument["product"] != "equity"
         or series["price_type"] != "trade"
@@ -145,6 +155,11 @@ def _calendar(instrument: dict, series: dict) -> tuple[dict, list[dict]]:
         or not series.get("sessions")
     ):
         raise ValueError("expected equity trade sessions")
+    return _session_grid(series, period, tz)
+
+
+def _session_grid(series: dict, period: int, tz: ZoneInfo) -> tuple[dict, list[dict]]:
+    start, end = series["start"], series["end"]
     grid, closures = {}, []
     daily: dict[str, int] = {}
     previous = start
@@ -314,9 +329,13 @@ def read(path: Path, instrument: dict, series: dict, metadata: dict, start: int,
     result["bars"] = [visible[b["time"]] | b for b in result["bars"] if b["time"] in visible]
     result["engine"] = [visible.get(b["time"], {}) | b for b in result["engine"]]
     result["coverage"] = {key: metadata[key] for key in ("expected", "actual", "duplicates", "closures")}
-    result["gaps"] = [
+    result["gaps"] = _gaps_in(metadata["gaps"], start, end)
+    return result
+
+
+def _gaps_in(gaps: list[dict], start: int, end: int) -> list[dict]:
+    return [
         dict(gap, start=max(gap["start"], start), end=min(gap["end"], end))
-        for gap in metadata["gaps"]
+        for gap in gaps
         if gap["end"] > start and gap["start"] < end
     ]
-    return result

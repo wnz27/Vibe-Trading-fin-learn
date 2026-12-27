@@ -236,3 +236,20 @@ def test_original_research_receipt_remains_idempotent_after_interrupted_indexing
     url = f"/api/projects/{pid}/evidence/{market}/references"
     (span,) = api.get(url).json()["references"]
     assert (span["start"], span["end"]) == (t, t + 60000)
+
+
+def test_news_lookup_includes_exact_cutoff_but_never_assumes_unknown_publication(research):
+    from src.nautilus_daily.okx import DEFAULT
+
+    store, api, pid, ref, t, market = research
+    scope = dict(start=t, end=t + 240000, coverage="complete", source="wire")
+    story = dict(id="release", title="Update", url="https://example.org/release", collected_at=t + 100)
+    unknown = store.publish_events(pid, DEFAULT, scope, "news", [dict(story, published_at=None)])
+    known = store.publish_events(pid, DEFAULT, scope, "news", [dict(story, published_at=t + 100)])
+    key = store.register_research(pid, ref, market, [known, unknown], t + 100)
+    assert store.register_research(pid, ref, market, [unknown, known], t + 100) == key
+    endpoint = f"/api/projects/{pid}/evidence"
+    assert api.get(f"{endpoint}/{unknown}/references").json()["references"] == []
+    at = api.get(f"{endpoint}/{known}/references", params=dict(start=t + 100, end=t + 101))
+    assert [r["filed_reference"] for r in at.json()["references"]] == [ref]
+    assert api.get(f"{endpoint}/{known}/references", params=dict(start=t + 101)).json()["references"] == []

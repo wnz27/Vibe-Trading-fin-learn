@@ -341,3 +341,16 @@ def test_backfill_needs_availability_and_never_replays_an_after_close_repair(sto
     assert store.read_market(A, repaired, T - 60000, T, T)["bars"] == []
     after = store.read_market(A, repaired, T - 60000, T, T + 5)
     assert len(after["bars"]) == 1 and not after["engine"]
+
+
+@pytest.mark.skipif(not os.getenv("VIBE_EVIDENCE_V2_PYTHON"), reason="independent v2")
+def test_withdrawn_confirmation_or_volume_stays_a_gap_in_the_new_version(store: EvidenceStore) -> None:
+    from src.nautilus_daily.okx import DEFAULT
+
+    first = store.publish_market(A, DEFAULT, MARKET, [BAR])
+    for row, reason in ((dict(BAR, confirmed=False), "unconfirmed"), (dict(BAR, raw_volume=None), "missing_volume")):
+        key = store.publish_market(A, DEFAULT, MARKET, [row], previous=first, reason="Exchange withdrawal")
+        view = store.read_market(A, key, T - 60000, T, T)
+        assert view["changes"]["fields"] == ["coverage"]
+        assert view["gaps"] == [dict(start=T - 60000, end=T, reason=reason)]
+        assert not view["bars"] and not view["engine"]

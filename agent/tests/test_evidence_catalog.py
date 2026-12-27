@@ -303,3 +303,16 @@ def test_unknown_timing_is_a_gap_and_local_observation_is_not_source_publication
     assert result["engine"] == []
     (bar,) = result["bars"]
     assert bar["available_at"] == series["end"] + 1 and bar["published_at"] is None
+
+
+@pytest.mark.parametrize(
+    "instrument, message",
+    [
+        (dict(BTC, venue="Other"), "instrument identity"),
+        (dict(BTC, multiplier="0"), "invalid multiplier"),
+        (dict(STOCK, unit="contracts"), "equity volume"),
+    ],
+)
+def test_reject_inconsistent_venue_or_contract_units_before_replay(tmp_path, instrument, message):
+    with pytest.raises(ValueError, match=message):
+        catalog.publish(tmp_path, instrument, TRADE, [LAST])
