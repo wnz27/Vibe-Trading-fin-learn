@@ -32,6 +32,8 @@ export PYTHONPATH="$VIBE/agent:$NT:$NT/python"
 
 将本次通过校验的 `validation.json` 绝对路径赋给 `VALIDATION`。首次运行前选定首个完整 UTC 研究日 `FIRST`，以后保持不变。历史日需要入场但没有当时盘口时不能补造。
 
+**有并行开发时请固定运行副本。** 同一 Git 提交下的未提交改动也会改变策略版本。把通过校验的策略目录、测试、依赖锁、已构建的 v2 Python 包和本仓的 `agent/src/nautilus_daily` 放在发布区之外的独立副本中，保留 Nautilus 的 Git 版本信息。生产和导出任务的工作目录及 `PYTHONPATH` 都指向该副本。可复用原来的 v2 解释器，需保持虚拟环境可用。切换前用该副本再次运行 `verify`，核对原始凭据的 `engine`、`sources` 和 `lock`，并核对已登记运行的 `freeze.json` 中的 `assumptions`。保留原始校验文件供后续登记复核。
+
 ```bash
 "$V2_PY" -m src.nautilus_daily.okx_daily --root "$PUB" --registry "$REG" \
   --series "$SERIES" --first "$FIRST" --validation "$VALIDATION"
