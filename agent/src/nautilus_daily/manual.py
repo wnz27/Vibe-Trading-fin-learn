@@ -16,15 +16,16 @@ def runner(binding: Record) -> Path | None:
     return path if path.is_absolute() and path.is_file() and os.access(path, os.X_OK) else None
 
 
-def prepare(root: Path, binding: Record, day: date) -> None:
+def prepare(root: Path, binding: Record, day: date) -> bool:
+    """Earlier corrections may be ready even if today's close is blocked."""
     program = runner(binding)
     if not program or program.resolve().is_relative_to(root.resolve()):
         raise Invalid("未配置本机 OKX 日结程序")
     series = binding["series_id"]
     require(read_binding(root, series) == binding, "来源绑定已变更")
     try:
-        if read_day(root, binding, day)["status"] == "complete":
-            return
+        # Verify existing evidence, but even a complete day may lack earlier books.
+        read_day(root, binding, day)
     except FileNotFoundError:
         pass
     try:
@@ -34,6 +35,7 @@ def prepare(root: Path, binding: Record, day: date) -> None:
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             check=True, timeout=900,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise Invalid("OKX 日结未完成，请检查行情、盘口和上游退出记录") from exc
+    except (OSError, subprocess.SubprocessError):
+        return False
     read_day(root, binding, day)
+    return True

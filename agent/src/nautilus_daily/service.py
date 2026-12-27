@@ -22,6 +22,7 @@ from . import manual as manual_source
 from . import report
 from .contract import (
     DAY,
+    OKX_REPAIR,
     READ_CUTOFF,
     RETRY_INTERVAL,
     REVIEW_MINUTE,
@@ -493,7 +494,7 @@ def _review(
     fresh = "pending" not in state
     if receipt.get("run_now"):
         try:
-            _prepare_latest(job, day, fresh)
+            _prepare_latest(job, day, fresh, now, receipt)
         except Invalid:
             receipt["failed_stage"] = "source"
             raise
@@ -534,12 +535,17 @@ def _daily_pin(path: Path, state: Record, entry: report.ReviewEntry) -> str:
     return pin if target.read_text(encoding="utf-8") == pin else ""
 
 
-def _interpret(job: ScheduledResearchJob, path: Path, state: Record) -> None:
+def _interpret(job: ScheduledResearchJob, path: Path, state: Record, *, repair: bool) -> None:
     entry: report.ReviewEntry = state["pending"]
     summary = entry["summary"]
     assert summary is not None
     daily = job.config.get("daily_model")
-    pin = _daily_pin(path, state, entry) if daily else job.config["model"]
+    if repair:
+        if not (daily or job.config.get("local_rules")):
+            return  # Preserve facts-only consent. Never repeat a model call for changed evidence.
+        pin = ""
+    else:
+        pin = _daily_pin(path, state, entry) if daily else job.config["model"]
     if job.config.get("local_rules") or (daily and not pin):
         entry.update(choices=report.local_choices(summary), local_rules=True, outcome="review")
         return
@@ -571,7 +577,7 @@ def _finish_review(
     if fresh and not entry["error"]:
         # The owner may have revoked consent while the producer was running.
         _check(job)
-        _interpret(job, path, state)
+        _interpret(job, path, state, repair=receipt.get("repair") or entry["reason"] == OKX_REPAIR)
     if entry["reason"] == "补充解释" and entry["outcome"] == "facts":
         state.pop("pending")
         write_atomic(path, json.dumps(state))
@@ -593,11 +599,14 @@ def run_review(
     manual: bool = False,
     supplement: bool = False,
     run_now: bool = False,
+    repair: bool = False,
 ) -> Record:
     """Produce a business receipt independent of the scheduler's dispatch status."""
     receipt = dict(
         at=_ms(now), session_id=None, tokens=None, research_date=str(day), job=job.id
     )
+    if repair:
+        receipt["repair"] = True
     if run_now:
         receipt["run_now"] = True
     try:
@@ -632,7 +641,7 @@ def run_review(
     return receipt
 
 
-def _prepare_latest(job: ScheduledResearchJob, day: date, fresh: bool) -> None:
+def _prepare_latest(job: ScheduledResearchJob, day: date, fresh: bool, now: datetime, receipt: Record) -> None:
     # Recovery owns the staged answer, even when the original publication is offline.
     if not fresh:
         require(manual_source.runner(job.config["binding"]), "未配置本机 OKX 日结程序")
@@ -640,9 +649,43 @@ def _prepare_latest(job: ScheduledResearchJob, day: date, fresh: bool) -> None:
     root = _root()
     require(digest({"root": str(root)}) == job.config["root_id"], "发布位置已变更")
     try:
-        manual_source.prepare(root, job.config["binding"], day)
+        complete = manual_source.prepare(root, job.config["binding"], day)
+        _file_repairs(job, day, now, receipt)
+        require(complete, "OKX 日结未完成，请检查行情、盘口和上游退出记录")
     except OSError as exc:
         raise Invalid("无法读取本机研究来源") from exc
+
+
+def _repairs(job: ScheduledResearchJob, latest: date) -> Iterator[tuple[date, Record]]:
+    root, binding = _root(), job.config["binding"]
+    blocked = {r["research_date"] for r in job.run_history if r.get("failed_stage") == "source"}
+    for path in sorted((root / binding["series_id"]).glob("????-??-??/1.json")):
+        key = path.parent.name
+        retry = key in blocked and key < str(latest)
+        if key > str(latest) or not (retry or path.with_name("2.json").exists()):
+            continue
+        day = date.fromisoformat(key)
+        summary = read_day(root, binding, day)
+        if retry or summary["reason"] == OKX_REPAIR:
+            yield day, summary
+
+
+def _file_repairs(job: ScheduledResearchJob, latest: date, now: datetime, receipt: Record) -> None:
+    """Recover unfiled corrections even if the producer finished on an earlier click."""
+    _check(job)
+    filed = {r.get("fingerprint") for r in job.run_history if r.get("project_revision")}
+    for day, summary in _repairs(job, latest):
+        evidence = fingerprint(summary)
+        if summary["status"] != "complete" or evidence in filed:
+            continue
+        if day < latest:
+            result = run_review(job, day, now, manual=True, repair=True)
+            job.run_history.insert(0, result)
+            require(
+                result.get("project_revision") and result["fingerprint"] == evidence,
+                f"{day} 盘口修订归档失败，请重试",
+            )
+        receipt.setdefault("repaired_dates", []).append(str(day))
 
 
 def replay_day(job_id: str, day: date | None, *, supplement: bool = False) -> Record:

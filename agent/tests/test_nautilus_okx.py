@@ -191,7 +191,8 @@ def test_manual_run_stops_at_selected_close_and_never_captures_a_late_book(tmp_p
     ])
     okx_daily.main()
     assert calls == [
-        ("simulate", date(2026, 1, 2)), ("simulate", date(2026, 1, 3)), ("publish", date(2026, 1, 3)),
+        ("simulate", date(2026, 1, 2)), ("publish", date(2026, 1, 2)),
+        ("simulate", date(2026, 1, 3)), ("publish", date(2026, 1, 3)),
     ]
     calls.clear()
     sys.argv[-1] = "2026-01-02"

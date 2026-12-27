@@ -163,7 +163,9 @@ FIELDS = BINDING.union(
         "gaps",
     },
 )
+OKX_REPAIR = "补齐 OKX 历史盘口，重算连续账本"
 REASONS = (
+    OKX_REPAIR,
     "补齐缺失数据",
     "修正账本",
     "更正事件",

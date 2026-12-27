@@ -24,6 +24,7 @@ from .contract import (
     LEGACY,
     MINUTE,
     METRICS,
+    OKX_REPAIR,
     Invalid,
     Record,
     balanced,
@@ -154,9 +155,22 @@ def require_private_inputs(root: Path, *paths: Path | None) -> None:
     )
 
 
+def active_registry(root: Path, registry: Path, series: str) -> Path:
+    """A correction selects a fully registered chain, never a mix of candidate runs."""
+    directory = registry / identifier(series)
+    pointer = directory / "current.json"
+    require_private_inputs(root, directory, pointer)
+    if not pointer.exists():
+        return registry
+    selected = directory / identifier(parse_record(pointer.read_bytes())["chain"])
+    require_private_inputs(root, selected)
+    require(selected.is_dir() and not selected.is_symlink(), "更正登记目录无效")
+    return selected
+
+
 def receipt_dir(root: Path, registry: Path, series: str, day: date) -> Path:
     """Check the actual destination even when the registry contains the publication root."""
-    directory = registry / identifier(series) / day.isoformat()
+    directory = active_registry(root, registry, series) / series / day.isoformat()
     require_private_inputs(root, registry, directory)
     return directory
 
@@ -463,6 +477,7 @@ def attempt_path(registry: Path, series: str, day: date) -> Path:
 
 
 def _registered(root: Path, binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
+    registry = active_registry(root, registry, binding["series_id"])
     directory = receipt_dir(root, registry, binding["series_id"], day)
     candidates = list(directory.glob("*.json"))
     if not candidates:
@@ -553,6 +568,8 @@ def publish(
         KeyError,
         csv.Error,
     ) as exc:
+        if reason == OKX_REPAIR:
+            raise
         if not diagnostic and now < start(day + DAY) + EXPORT_CUTOFF:
             return None
         summary = _gap(exc, day, provenance)

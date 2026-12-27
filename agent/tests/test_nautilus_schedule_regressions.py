@@ -331,6 +331,148 @@ def test_run_latest_publishes_once_and_keeps_schedule_paused(project, daily, lat
     assert result["outcome"] == "review" and result["research_date"] == str(FIRST)
     assert "手动模拟" in store.filed_revision(result["project_revision"])[0].content
     assert client.post(url).json()["project_revision"] == result["project_revision"]
-    assert (tmp_path / "starts").read_text() == "started\n"
+    assert (tmp_path / "starts").read_text() == "started\nstarted\n"
     assert calls == [1]
     assert default_store().get(latest_job.id).paused
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_run_latest_refiles_late_book_chain_once(project, daily, latest_job, client, monkeypatch, tmp_path, blocked):
+    import json
+    from src.nautilus_daily import report, service
+    from src.nautilus_daily.exporter import publish, register
+
+    store, pid = project
+    root, run, proof = daily
+    second = FIRST + timedelta(days=1)
+    now = datetime(2025, 4, 10, 3, tzinfo=UTC)
+    monkeypatch.setattr(service, "datetime", type("Clock", (datetime,), {"now": staticmethod(lambda tz: now)}))
+    url = f"/scheduled-runs/{latest_job.id}/nautilus"
+    registry = tmp_path / "registry"
+    before = {}
+    for day in (FIRST, second):
+        register(root, "okx", day, registry, run, proof, exit_code=0, source="okx-perp-v2")
+        publish(root, "okx", day, registry=registry)
+        before[day] = client.post(url, json={"research_date": str(day)}).json()["project_revision"]
+    runner = tmp_path / "runner"
+    runner.write_text("#!/bin/sh\nexit 0\n")
+    runner.chmod(0o700)
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", str(runner))
+    monkeypatch.setattr(report, "saved_pin", lambda: pytest.fail("must not request another paid review"))
+    calls = []
+
+    def produce(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            return
+        for day in before:
+            folder = root / "okx" / str(day)
+            raw = json.loads((folder / "1.json").read_bytes())
+            raw.update(revision=2, supersedes=1, reason="补齐 OKX 历史盘口，重算连续账本", run_id="run-" + "b" * 32)
+            (folder / "2.json").write_text(json.dumps(raw))
+
+        if blocked:
+            raise OSError("latest unavailable")
+
+    monkeypatch.setattr("src.nautilus_daily.manual.subprocess.run", produce)
+    if blocked:
+        assert client.post(url + "/run").status_code >= 400
+        original, _ = store.filed_revision(before[FIRST])
+        assert len(store.revisions(original.note_id)) == 2
+        return
+    with monkeypatch.context() as interrupted:
+        def offline(**kwargs):
+            raise OSError("project unavailable")
+
+        interrupted.setattr(store, "save_note", offline)
+        response = client.post(url + "/run")
+        assert response.status_code == 409 and "盘口修订归档失败" in response.json()["detail"]
+    result = client.post(url + "/run").json()
+    assert result["input_revision"] == 2
+    assert result["repaired_dates"] == [str(FIRST), str(second)]
+    assert client.post(url + "/run").json()["project_revision"] == result["project_revision"]
+    assert len(calls) == 3 and len(store.list_notes(pid)) == 2
+    for ref in before.values():
+        original, _ = store.filed_revision(ref)
+        versions = store.revisions(original.note_id)
+        assert {v.revision_number for v in versions} == {1, 2}
+        assert store.filed_revision(ref)[0].content == original.content
+    job = default_store().get(latest_job.id)
+    assert job.paused and job.next_run_at == latest_job.next_run_at
+    assert sum(r.get("research_date") == str(FIRST) and r.get("input_revision") == 2 and r.get("project_filing") == "filed" for r in job.run_history) == 1
+    assert [r["research_date"] for r in job.run_history[:3]] == [str(second), str(second), str(FIRST)]
+    assert job.run_history[2]["repair"] is True
+    assert "未调用模型" in store.filed_revision(result["project_revision"])[0].content
+
+
+def test_late_book_correction_keeps_facts_only_consent(project, daily, latest_job, client, monkeypatch, tmp_path):
+    from src.nautilus_daily import report, service
+    from src.nautilus_daily.contract import OKX_REPAIR
+
+    job = latest_job
+    job.config.update(daily_model=False, model="", local_rules=False)
+    entry = dict(summary=dict(reason=OKX_REPAIR), reason=OKX_REPAIR, outcome="facts")
+    monkeypatch.setattr(report, "local_choices", lambda data: pytest.fail("facts only"))
+    service._interpret(job, tmp_path, dict(pending=entry), repair=True)
+    assert entry["outcome"] == "facts"
+
+
+def test_previous_blocked_manual_close_is_filed_after_utc_rollover(project, daily, latest_job, client, monkeypatch, tmp_path):
+    from src.nautilus_daily import report, service
+    from src.nautilus_daily.exporter import publish, register
+
+    store, pid = project
+    root, run, proof = daily
+    url = f"/scheduled-runs/{latest_job.id}/nautilus/run"
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/false")
+    assert client.post(url).status_code == 409
+    current = default_store().get(latest_job.id)
+    current.config.update(daily_model=False, model="offline")
+    assert default_store().update_current(current)
+    calls = []
+    monkeypatch.setattr(report, "explain", lambda data, pin: (calls.append(data["research_date"]) or [], "offline"))
+    now = datetime(2025, 4, 10, 3, tzinfo=UTC)
+    monkeypatch.setattr(service, "datetime", type("Clock", (datetime,), {"now": staticmethod(lambda tz: now)}))
+    for day in (FIRST, FIRST + timedelta(days=1)):
+        register(root, "okx", day, tmp_path / "reg", run, proof, exit_code=0, source="okx-perp-v2")
+        publish(root, "okx", day, registry=tmp_path / "reg")
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/true")
+    first = client.post(url).json()
+    assert first["repaired_dates"] == [str(FIRST)]
+    assert calls == [str(FIRST + timedelta(days=1))]
+    assert "repaired_dates" not in client.post(url).json()
+    assert len(store.list_notes(pid)) == 2
+
+
+def test_failed_correction_does_not_turn_existing_complete_day_into_gap(daily, tmp_path):
+    from src.nautilus_daily.contract import Invalid, OKX_REPAIR
+    from src.nautilus_daily.exporter import bind, publish, register
+
+    root, run, proof = daily
+    registry = tmp_path / "receipts"
+    bind(root, "okx", "okx-perp-v2", run, "BTCUSDT-50000-adaptive")
+    register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
+    latest = publish(root, "okx", FIRST, registry=registry)
+    with pytest.raises(Invalid, match="未收到成功结束登记"):
+        publish(root, "okx", FIRST, registry=tmp_path / "broken", reason=OKX_REPAIR)
+    assert list(latest.parent.glob("*.json")) == [latest]
+
+
+def test_late_book_scan_skips_unrelated_revisions_and_current_day_retries(daily, latest_job, tmp_path):
+    import json
+    from src.nautilus_daily import service
+    from src.nautilus_daily.exporter import publish, register
+
+    root, run, proof = daily
+    registry = tmp_path / "reg"
+    latest = FIRST + timedelta(days=1)
+    for day in (FIRST, latest, latest + timedelta(days=1)):
+        register(root, "okx", day, registry, run, proof, exit_code=0, source="okx-perp-v2")
+        path = publish(root, "okx", day, registry=registry)
+        if day != latest:
+            raw = json.loads(path.read_bytes())
+            reason = "修正账本" if day == FIRST else service.OKX_REPAIR
+            raw.update(revision=2, supersedes=1, reason=reason, run_id="run-" + "c" * 32)
+            path.with_name("2.json").write_text(json.dumps(raw))
+    latest_job.run_history = [dict(failed_stage="source", research_date=str(latest))]
+    assert list(service._repairs(latest_job, latest)) == []

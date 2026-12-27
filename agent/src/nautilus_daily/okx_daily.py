@@ -1,14 +1,16 @@
 """Capture hourly BBO and complete closed UTC days on the Nautilus producer host."""
 
 import argparse
+import fcntl
 import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError
 
-from . import exporter, okx, okx_books, upstream
+from . import okx, okx_books, upstream
 from .contract import DAY, Record, identifier, parse_record, read_binding, require, start
+from .dispatch import _save
 from .exporter import _commit, _registered, attempt_path, receipt_dir, require_private_inputs
 
 
@@ -28,16 +30,22 @@ def capture(state: Path, now: datetime) -> None:
 
 def _archive(state: Path, day: date, opening: bool) -> Record:
     path = state / "quotes" / f"{day}.json"
-    if path.exists():
-        return parse_record(path.read_bytes())
+    cached = parse_record(path.read_bytes()) if path.exists() else {}
+    if len(cached) == 24 or (opening and str(int(start(day).timestamp()) * 1000) in cached):
+        return cached
     try:
         quotes = okx_books.history(day, opening=opening)
     except HTTPError as exc:
         if exc.code != 404:
             raise
-        return {}  # The exchange has not published this day yet. Never cache a miss.
+        return cached  # Never cache a miss.
     require(quotes, "历史盘口归档无有效快照")
-    if not opening:
+    if opening:
+        return quotes
+    quotes.update(cached)
+    if cached:
+        _save(path, quotes)
+    else:
         _commit(path, quotes)
     return quotes
 
@@ -77,11 +85,13 @@ def _decisions(state: Path, first: date, day: date, data: Record) -> list[int]:
     return _signals(signals, data)
 
 
-def _quotes(state: Path, day: date) -> Record:
+def _quotes(state: Path, day: date, known: Record | None = None) -> Record:
     begin = int(start(day).timestamp()) * 1000
-    quotes = {}
+    quotes = dict(known or {})
     archives = {}
     for hour in range(begin + okx.HOUR, begin + okx.DAY + 1, okx.HOUR):
+        if str(hour) in quotes:
+            continue
         book = state / "quotes" / f"{hour}.json"
         if book.exists():
             quotes[str(hour)] = parse_record(book.read_bytes())["quote"]
@@ -163,23 +173,31 @@ def main() -> None:
     parser.add_argument("--through", type=date.fromisoformat, help="Run once through this UTC day and publish it")
     args = parser.parse_args()
     state = _private_state(args.root, args.registry, args.series, args.validation)
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / ".cycle.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _cycle(args)
+
+
+def _cycle(args: argparse.Namespace) -> None:
+    from .okx_repair import manual_close, resume
+
+    registry = resume(args.root, args.registry, args.series)
+    state = _private_state(args.root, registry, args.series, args.validation)
     now = datetime.now(UTC)
     if args.through:
         require(args.first <= args.through < now.date(), "研究日不在已结束区间")
-    else:
-        if now.minute == 0:
-            capture(state, now)
-        # Let the exchange finalize settlement and the final trade and mark candles.
-        if now.hour == 0 and now.minute < 5:
-            return
+        manual_close(args, registry, state)
+        return
+    if now.minute == 0:
+        capture(state, now)
+    # Let the exchange finalize settlement and the final trade and mark candles.
+    if now.hour == 0 and now.minute < 5:
+        return
     day = args.first
-    through = args.through or now.date() - DAY
-    while day <= through:
-        process(args.root, args.registry, args.series, args.validation, args.first, day)
+    while day < now.date():
+        process(args.root, registry, args.series, args.validation, args.first, day)
         day += DAY
-    if args.through:
-        result = exporter.publish(args.root, args.series, through, registry=args.registry)
-        require(result, "尚未收到完整日结，请稍后再试")
 
 
 if __name__ == "__main__":

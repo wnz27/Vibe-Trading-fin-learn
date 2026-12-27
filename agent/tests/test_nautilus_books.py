@@ -186,3 +186,67 @@ def test_interrupted_range_is_retried_without_mixing_archive_versions(monkeypatc
     tag = '"changed"'
     with pytest.raises(Invalid, match="分段"):
         okx_books.history(DAY)
+
+
+def test_partial_cache_rechecks_missing_hours_without_replacing_observations(tmp_path, monkeypatch):
+    from src.nautilus_daily import okx_books
+
+    cached = {str(START + okx.HOUR): [START + okx.HOUR + 10, "99", "100", "OKX"]}
+    late = {str(START + 2 * okx.HOUR): [START + 2 * okx.HOUR + 9, "101", "102", "OKX"]}
+    path = tmp_path / "quotes" / f"{DAY}.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(cached))
+    monkeypatch.setattr(okx_books, "history", lambda *args, **kw: late)
+    assert okx_daily._archive(tmp_path, DAY, False) == cached | late
+    assert json.loads(path.read_bytes()) == cached | late
+    monkeypatch.setattr(okx_books, "history", lambda *args, **kw: {str(START): [START + 3, "89", "90", "OKX"]})
+    assert okx_daily._archive(tmp_path, DAY, True)[str(START)][0] == START + 3
+
+
+def test_complete_cache_and_known_quotes_need_no_download(tmp_path, monkeypatch):
+    cache = {str(t): [t + 9, "99", "100", "OKX"] for t in range(START, START + okx.DAY, okx.HOUR)}
+    (tmp_path / "quotes").mkdir()
+    (tmp_path / "quotes" / f"{DAY}.json").write_text(json.dumps(cache))
+    monkeypatch.setattr(okx_daily.okx_books, "history", lambda *args, **kw: pytest.fail("cache miss"))
+    assert okx_daily._archive(tmp_path, DAY, False) == cache
+    midnight = START + okx.DAY
+    known = {str(midnight): [midnight + 9, "98", "99", "OKX"]}
+    assert okx_daily._quotes(tmp_path, DAY, known) == {k: v for k, v in (cache | known).items() if k != str(START)}
+    assert len(known) == 1
+    midnight_only = {str(START): cache[str(START)]}
+    (tmp_path / "quotes" / f"{DAY}.json").write_text(json.dumps(midnight_only))
+    assert okx_daily._archive(tmp_path, DAY, True) == midnight_only
+
+
+def test_staged_repair_reuses_prefix_and_rejects_invalid_pointer(tmp_path):
+    from argparse import Namespace
+    from datetime import timedelta
+
+    from src.nautilus_daily import exporter, okx_repair
+
+    root, registry = tmp_path / "pub", tmp_path / "private"
+    args = Namespace(root=root, series="test", validation=tmp_path / "proof", first=DAY)
+    state = registry / ".test-okx"
+    second = DAY + timedelta(days=1)
+    args.through = DAY
+    assert okx_repair.refresh(args, registry, state) == registry
+    prefix = registry / args.series / str(DAY)
+    prefix.mkdir(parents=True)
+    (prefix / "original.json").write_bytes(b"{}")
+    for part in ("market", "quotes"):
+        (state / part).mkdir(parents=True)
+        (state / part / f"{second}.json").write_text('{"quotes": {}}')
+    assert okx_repair.refresh(args, registry, state) == registry
+    changes = {str(second): {"hour": ["quote"]}}
+    target = registry / args.series / ("a" * 64)
+    for _ in range(2):
+        okx_repair._stage(args, registry, state, target, changes)
+    assert (target / args.series / str(DAY) / "original.json").read_bytes() == b"{}"
+    assert (target / state.name / "quotes" / f"{second}.json").exists()
+    assert json.loads((target / state.name / "market" / f"{second}.json").read_bytes())["quotes"] == changes[str(second)]
+    pointer = target.parent / "current.json"
+    pointer.write_text(json.dumps({"chain": target.name}))
+    assert okx_repair.resume(root, registry, args.series) == target
+    pointer.write_text('{"chain":"missing"}')
+    with pytest.raises(Invalid, match="更正登记目录无效"):
+        exporter.active_registry(root, registry, args.series)
