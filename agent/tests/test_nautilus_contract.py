@@ -68,6 +68,34 @@ def test_count_overflow_identifies_the_bad_counter_before_reconciling_activity(r
         read_day(root, read_binding(root, SERIES), FIRST)
 
 
+def test_funding_and_transfers_each_need_their_own_event(replay):
+    root, run = replay
+    path = publish(root, SERIES, FIRST, run=run)
+    binding = read_binding(root, SERIES)
+    data = read_day(root, binding, FIRST)
+    # One signal, one submission, three fills, funding and two transfers.
+    data.update(topup="1", withdrawn="1", event_range=[598, 605])
+    data["closing"].update(reserve="39999", withdrawn="1")
+    write(path, data)
+    assert read_day(root, binding, FIRST)["event_range"] == [598, 605]
+    write(path, dict(data, event_range=[598, 604]))
+    with pytest.raises(Invalid, match="事件范围"):
+        read_day(root, binding, FIRST)
+
+
+@pytest.mark.parametrize(("reserve", "withdrawn"), [("-1", "40001"), ("40001", "-1")])
+def test_negative_reserves_or_cumulative_withdrawals_cannot_balance_a_report(replay, reserve, withdrawn):
+    root, run = replay
+    path = publish(root, SERIES, FIRST, run=run)
+    binding = read_binding(root, SERIES)
+    data = read_day(root, binding, FIRST)
+    for state in (data["opening"], data["closing"]):
+        state.update(reserve=reserve, withdrawn=withdrawn)
+    write(path, data)
+    with pytest.raises(Invalid, match="财富分项"):
+        read_day(root, binding, FIRST)
+
+
 def test_impossible_gap_date_at_month_boundary_is_rejected(replay):
     root, run = replay
     day = FIRST.replace(day=30)

@@ -90,12 +90,17 @@ def number(value: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def balanced(account: Decimal, reserve: Decimal, withdrawn: Decimal, wealth: Decimal) -> bool:
+    """External reserves and cumulative withdrawals cannot be negative."""
+    return min(reserve, withdrawn) >= 0 and account + reserve + withdrawn == wealth
+
+
 def reconcile(data: Record) -> None:
     """Check wealth components, internal transfers and the exact daily attribution."""
     a, b = data["opening"], data["closing"]
     for state in (a, b):
         require(
-            sum(Decimal(state[k]) for k in BALANCE[:3]) == Decimal(state["wealth"]),
+            balanced(*(Decimal(state[k]) for k in ("account", "reserve", "withdrawn", "wealth"))),
             "财富分项对账不平",
         )
     require(
@@ -314,7 +319,7 @@ def _validate_activity(data: Record) -> None:
             type(data[key]) is int and 0 <= data[key] < 2**63, f"{key} 须为非负整数"
         )
     span = data["event_range"]
-    activity = sum(data[k] for k in COUNTS[:3])
+    activity = sum(data[k] for k in COUNTS[:3]) + _validate_flows(data)
     require(
         (span is None and not activity)
         or (
@@ -351,15 +356,18 @@ def _validate_balances(data: Record) -> None:
             _amount(state[key], key)
 
 
-def _validate_flows(data: Record) -> None:
+def _validate_flows(data: Record) -> int:
+    """Count the minimum number of cash events separate from fills."""
+    events = 0
     for key in AMOUNTS:
         amount = _amount(data[key], key)
         if key in ("maker", "taker", "topup", "withdrawn"):
             require(amount >= 0, "费用或划转金额无效")
-        if (not data["fills"] and key in ("maker", "taker", "gross")) or data[
-            "event_range"
-        ] is None:
-            require(not amount or key == "wealth_delta", "活动记录与账目不符")
+        if not data["fills"] and key in ("maker", "taker", "gross"):
+            require(not amount, "活动记录与账目不符")
+        if amount and key in ("funding", "topup", "withdrawn"):
+            events += 1
+    return events
 
 
 def _validate_header(data: Record, binding: Record, day: date, revision: int) -> None:
@@ -412,7 +420,6 @@ def validate_metrics(data: Record) -> None:
     """Reject invalid daily totals before publication and again on receipt."""
     _validate_activity(data)
     _validate_balances(data)
-    _validate_flows(data)
     with localcontext() as ctx:
         ctx.prec = 96
         _validate_win_rate(data)

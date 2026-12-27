@@ -139,6 +139,32 @@ def test_zero_fee_fill_still_counts_toward_activity(replay):
     assert day["fills"] == 3 and day["maker"] == "20.6692493"
 
 
+@pytest.mark.parametrize("kind", ["topup", "withdraw"])
+@pytest.mark.parametrize("amounts", [("10", "-10"), ("0", "0")])
+def test_invalid_transfers_cannot_hide_in_zero_net_flow(replay, kind, amounts):
+    root, run = replay
+    for index, amount in enumerate(amounts, 662):
+        change_event(run, index, kind=kind, amount=amount)
+    path = run / PATH / "metrics.json"
+    metrics = json.loads(path.read_bytes())
+    metrics["development"]["counts"].update(rate=6, **{kind: 2})
+    write(path, metrics)
+
+    gap = json.loads(publish(root, SERIES, FIRST + timedelta(days=2), run=run).read_bytes())
+    assert gap["gaps"] == ["费用或划转金额无效"] and gap["wealth_delta"] is None
+
+
+def test_negative_intraday_reserve_is_a_gap_even_if_closing_balances_match(replay):
+    root, run = replay
+    ledger = run / PATH / "wealth.csv.gz"
+    rows = gzip.decompress(ledger.read_bytes()).splitlines()
+    rows[50] = f"{START + 50 * MINUTE},52360.33331749,-1,0,2366.103,52359.33331749".encode()
+    ledger.write_bytes(gzip.compress(b"\n".join(rows)))
+    gap = json.loads(publish(root, SERIES, FIRST, run=run).read_bytes())
+    assert gap["status"] == "gap" and gap["wealth_delta"] is None
+    assert gap["gap_start"] == gap["gap_end"] == "2025-04-08T00:50:00+00:00"
+
+
 def test_binding_retries_are_idempotent_without_allowing_source_changes(replay):
     root, run = replay
     existing = json.loads((root / SERIES / "series.json").read_bytes())

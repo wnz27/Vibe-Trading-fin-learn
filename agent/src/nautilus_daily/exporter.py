@@ -26,6 +26,7 @@ from .contract import (
     METRICS,
     Invalid,
     Record,
+    balanced,
     digest,
     fingerprint,
     identifier,
@@ -183,7 +184,7 @@ def _minute_state(row: Record, ts: int, expected: int) -> Record:
         first = min(expected, minute)
         raise _MinuteGap("分钟点缺失、重复或乱序", first, max(first, minute - MINUTE))
     values = [Decimal(row[key]) for key in BALANCE]
-    if not all(x.is_finite() for x in values) or sum(values[:3]) != values[4]:
+    if not all(x.is_finite() for x in values) or not balanced(*values[:3], values[4]):
         raise _MinuteGap("分钟财富不平", ts, ts)
     return dict(zip(BALANCE, map(number, values)))
 
@@ -254,10 +255,14 @@ def _changes(event: Record) -> dict[str, Decimal]:
             "gross": Decimal(event["gross"]),
             event["liquidity"].lower(): fee,
         }
-    if kind in ("funding", "topup"):
+    if kind == "funding":
         return {kind: Decimal(event["amount"])}
-    if kind == "withdraw":
-        return {"withdrawn": -Decimal(event["amount"])}
+    if kind in ("topup", "withdraw"):
+        amount = Decimal(event["amount"])
+        if kind == "withdraw":
+            kind, amount = "withdrawn", -amount
+        require(amount > 0, "费用或划转金额无效")
+        return {kind: amount}
     return {}
 
 

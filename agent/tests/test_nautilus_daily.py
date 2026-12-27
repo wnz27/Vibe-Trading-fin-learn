@@ -558,12 +558,16 @@ def test_cli_preserves_planned_day_across_delayed_export(daily):
     assert gap["status"] == "gap" and gap["gaps"] == ["未收到成功结束登记"]
 
 
-def test_no_fills_still_reconciles_floating_funding_and_transfers(replay):
+@pytest.mark.parametrize(
+    ("topup", "account", "reserve"),
+    [("100", "15203.74271234", "39900"), ("1", "15104.74271234", "39999")],
+)
+def test_no_fills_still_reconciles_floating_funding_and_transfers(replay, topup, account, reserve):
     root, run = replay
     folder = run / PATH
     trace = folder / "events.jsonl"
     rows = trace.read_text().splitlines()
-    for index, (kind, amount) in enumerate([("funding", "-2"), ("topup", "100"), ("withdraw", "-40")], 662):
+    for index, (kind, amount) in enumerate([("funding", "-2"), ("topup", topup), ("withdraw", "-40")], 662):
         rows[index] = json.dumps(
             dict(
                 sequence=index,
@@ -580,7 +584,7 @@ def test_no_fills_still_reconciles_floating_funding_and_transfers(replay):
     write(folder / "metrics.json", metrics)
     ledger = folder / "wealth.csv.gz"
     raw = gzip.decompress(ledger.read_bytes()).splitlines()
-    raw[-1] = f"{START+4320*MINUTE},15203.74271234,39900,40,5,55143.74271234".encode()
+    raw[-1] = f"{START+4320*MINUTE},{account},{reserve},40,5,55143.74271234".encode()
     ledger.write_bytes(gzip.compress(b"\n".join(raw)))
     data = json.loads(publish(root, SERIES, FIRST + timedelta(days=2), run=run).read_bytes())
     assert (
@@ -589,7 +593,7 @@ def test_no_fills_still_reconciles_floating_funding_and_transfers(replay):
         data["wealth_delta"],
         data["topup"],
         data["withdrawn"],
-    ) == (0, "-2", "3", "100", "40")
+    ) == (0, "-2", "3", topup, "40")
     assert data["win_rate"] is None
 
 
