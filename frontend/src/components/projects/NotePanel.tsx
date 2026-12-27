@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { StageBadge } from "./badges";
+import { Evidence } from "./Evidence";
 import { BasketWarning, PaperResults } from "./ResearchRecords";
 import { WeightBreakdown, WeightChange } from "@/components/portfolio/WeightBreakdown";
 import { Link } from "react-router";
@@ -282,6 +283,7 @@ export function NotePanel({ noteId, projectId, onClose, onChanged }: { noteId: s
             <span>{t("projects.dataAsOf")}: {note.data_as_of}</span>
             <span>{t("projects.verification")}: {note.verification_status === "unverified" ? t("projects.unverified") : note.verification_status}</span>
           </div>
+          {pinned && !detail.investigation_check && <Evidence project={projectId} reference={noteId} />}
           {!!note.review_links?.length && (
             <details open={hasWarning || undefined} className="min-w-0 rounded-md border p-3 text-xs">
               <summary className="cursor-pointer font-medium">{t("projects.reviewLinks")} · {note.review_links.length}</summary>

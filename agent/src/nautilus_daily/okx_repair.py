@@ -46,6 +46,8 @@ def _stage(args: argparse.Namespace, registry: Path, state: Path, target: Path, 
         stage = Path(temp)
         new = okx_daily._private_state(args.root, stage, args.series, args.validation)
         shutil.copytree(state / "market", new / "market")
+        if (state / "instrument.json").exists():
+            shutil.copyfile(state / "instrument.json", new / "instrument.json")
         if (state / "quotes").exists():
             shutil.copytree(state / "quotes", new / "quotes")
         for key, quotes in changes.items():
@@ -71,7 +73,7 @@ def refresh(args: argparse.Namespace, registry: Path, state: Path) -> Path:
     binding = read_binding(args.root, args.series)
     latest = exporter._registered(args.root, binding, last, registry, None)
     inputs = {p.stem: file_digest(p) for p in existing}
-    check_history(latest, args.first, inputs)
+    check_history(latest, args.first, inputs, **okx_daily._source(state))
     changes = _changes(state, existing)
     if not changes:
         return registry

@@ -1,6 +1,6 @@
 """HTTP routes for research projects (#2518, step 6).
 
-Every route goes through the two agent tools, so validation, evidence gates,
+Except for read-only archived evidence, routes go through the two agent tools, so validation, evidence gates,
 secret refusal and size limits are the same code the model runs: reads through
 ``project``, writes through ``project_write`` with ``source="user"``. A user
 write therefore makes a user-owned entry, which the model may read but not
@@ -271,6 +271,10 @@ def register_project_routes(app: FastAPI, require_auth: Any, require_write_auth:
     @app.get("/api/projects/{project_id}", dependencies=read)
     def get_project(project_id: str) -> dict[str, Any]:
         return _reply(_read_tool().execute(action="get", id=project_id))
+
+    from src.api.evidence_routes import register_evidence_routes
+
+    register_evidence_routes(app, require_auth)
 
     # -- writes -------------------------------------------------------------------
 

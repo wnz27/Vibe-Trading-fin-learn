@@ -1,0 +1,116 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { NotePanel } from "../NotePanel";
+
+// The external renderer needs real canvas and pointer events (covered in test/evidence.mjs).
+vi.mock("@luxalgo/vela", () => ({ Vela: class { constructor() { throw new Error("Canvas unavailable"); } } }));
+
+const reference = "note_123456789abc_r1@" + "b".repeat(64);
+const project = "prj_123456789abc";
+const note = {
+  revision_id: reference.split("@")[0], identity_hash: "b".repeat(64), revision_number: 1,
+  note_id: "note_123456789abc", project_id: project, subject: "Day two", content: "Original",
+  verification_status: "unverified", evidence: [],
+};
+
+async function openReview(load: (url: URL) => unknown) {
+  vi.stubGlobal("fetch", async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    return Response.json(url.pathname.includes("/notes/") ? { note, revisions: [note] } : await load(url));
+  });
+  render(<NotePanel projectId={project} noteId={reference} onClose={vi.fn()} onChanged={vi.fn()} />, { wrapper: MemoryRouter });
+  fireEvent.click(await screen.findByRole("button", { name: "View data evidence" }));
+  return within(await screen.findByRole("dialog"));
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("opens the exact filed revision and leaves the report readable without a link", async () => {
+  const review = await openReview(url => {
+    expect(url.pathname).toBe("/api/projects/" + project + "/evidence");
+    expect(url.searchParams.get("filed_reference")).toEqual(reference);
+    return { status: "unlinked", reason: "Missing receipt" };
+  });
+  expect(await review.findByText(/Missing receipt/)).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByText("Original")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+const range = { start: 60_000, end: 180_000, cutoff: 180_000 };
+const series = { ...range, interval: "1m", price_type: "trade", adjustment: "na", source: "Offline" };
+const choices = ["A", "B", "C"].map(symbol => ({
+  snapshot_id: symbol + "-1", series, in_run: symbol === "A",
+  instrument: { symbol, id: symbol + ".VENUE", name: symbol, venue: "VENUE", product: "perpetual",
+    quote: "USD", unit: symbol, raw_unit: "contract", timezone: "UTC", price_step: "0.1", size_step: "1" },
+}));
+function view(index: number) {
+  return {
+    ...choices[index], ...range, origin: "A-1", choices, filed_reference: reference, status: "linked",
+    bars: [], engine: [], run: null, references: [],
+    gaps: [{ ...range, reason: "Missing bars " + index }],
+    events: [{ kind: "news", source: "news", purpose: "review", snapshot_id: "news" + index, coverage: "partial",
+      ...range, records: [{ id: "event", title: "Headline " + index, published_at: 60000, available_at: 120000 }] }],
+  };
+}
+
+it("switches once, drops late arrivals and restores the original revision and range", async () => {
+  const delayed = Promise.withResolvers<unknown>();
+  const review = await openReview(url => {
+    const id = url.searchParams.get("snapshot_id");
+    if (!id) return view(0);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ filed_reference: reference, start: "60000", end: "180000", cutoff: "180000" });
+    if (id === "B-1") return delayed.promise;
+    return view(id === "C-1" ? 2 : 0);
+  });
+  expect(await review.findByText("Headline 0")).toBeVisible();
+  const picker = review.getByRole("combobox", { name: "Instrument and snapshot" });
+  fireEvent.change(picker, { target: { value: "B-1" } });
+  expect(review.queryByText("Headline 0")).toBeNull();
+  fireEvent.change(picker, { target: { value: "C-1" } });
+  expect(await review.findByText("Headline 2")).toBeVisible();
+  await act(async () => delayed.resolve(view(1)));
+  expect(review.queryByText("Headline 1")).toBeNull();
+  expect(review.getByText(/Missing bars 2/)).toBeVisible();
+  expect(review.getByText("Not used by the original run")).toBeVisible();
+  fireEvent.click(review.getByRole("button", { name: "Back to original review" }));
+  expect(await review.findByText("Headline 0")).toBeVisible();
+  expect(picker).toHaveValue("A-1");
+});
+
+it("shows the requested window, preserves usable bars when v2 fails, and follows only that snapshot's references", async () => {
+  const review = await openReview(url => {
+    const cutoff = Number(url.searchParams.get("cutoff") ?? 180000);
+    return {
+      ...view(0), cutoff, gaps: [], bars: cutoff >= 120000 ? [{
+        time: 60000, close_time: 120000, published_at: 120000, available_at: 120000, trade_date: "1970-01-01",
+        open: "101", high: "102", low: "99", close: "100", raw_volume: "5", volume: "0.05",
+      }] : [], engine_error: "Missing receipt", references: [{
+        ...range, filed_reference: reference, purpose: "input", run_id: "rd2", snapshot_id: "A-1",
+      }],
+    };
+  });
+  expect(await review.findByText(/v2.*Missing receipt/)).toBeVisible();
+  expect(await review.findByText(/Vela.*Chart unavailable/)).toBeVisible();
+  expect(review.getByRole("cell", { name: "0.05" })).toBeVisible();
+  expect(review.getByRole("link", { name: /note_123456789abc_r1/ })).toHaveAttribute("href",
+    "/projects/" + project + "?note=" + encodeURIComponent(reference));
+  fireEvent.change(review.getByLabelText("Decision cutoff (UTC)"), { target: { value: "1970-01-01T00:01:59" } });
+  fireEvent.click(review.getByRole("button", { name: "Read interval" }));
+  expect(await review.findByText(/No available bars/)).toBeVisible();
+  expect(review.queryByRole("cell", { name: "0.05" })).toBeNull();
+});
+
+it("distinguishes exchange closures and late corrections from contemporaneous v2 readings", async () => {
+  const row = { time: 60000, published_at: 130000, available_at: 130000, close_time: 120000, trade_date: "1970-01-01",
+    open: "101", high: "102", low: "99", close: "100.1", raw_volume: "5", volume: "0.05" };
+  const next = { ...row, time: 120000, close_time: 180000, available_at: 180000, volume: "0.07" };
+  const review = await openReview(() => ({
+    ...view(0), bars: [row, next], engine: [next],
+    coverage: { expected: 2, actual: 2, duplicates: 0, closures: [{ status: "halt", start: 0, end: 60000 }] },
+  }));
+  expect(await review.findByText(/Trading halt/)).toBeVisible();
+  const rows = review.getAllByRole("row").slice(-2);
+  expect(within(rows[0]).getByText("No matching bar")).toBeVisible();
+  expect(within(rows[1]).getAllByText("0.07")).toHaveLength(2);
+});

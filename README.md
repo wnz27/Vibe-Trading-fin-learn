@@ -476,6 +476,7 @@ From the shell, `vibe-trading alpha list` browses the factor libraries, `vibe-tr
 
 [NautilusTrader daily reviews](guides/nautilus-daily.md) file a Chinese post-close review in a project from read-only v2 simulation summaries. Model interpretation is opt-in.
 Use the [producer handoff](guides/nautilus-upstream.md) to register completed runs and the [UTC export schedule](guides/nautilus-dispatch.md) to publish each day without rerunning the strategy.
+[Research evidence](guides/research-evidence.md) connects a filed revision to its frozen inputs and compares candles across Vibe, independent NautilusTrader v2 and Vela.
 
 The [local morning brief](guides/premarket-sources.md) files a weekday summary of watchlist prices, announcements and holdings at 08:30 Asia/Shanghai. It flags missing or stale observations and runs without a model or broker connection.
 

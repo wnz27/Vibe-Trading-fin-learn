@@ -6,6 +6,7 @@ declare module "i18next" {
     defaultNS: "translation";
     resources: {
       translation: typeof en;
+      evidence: typeof import("./i18n/evidence").evidence;
     };
   }
 }

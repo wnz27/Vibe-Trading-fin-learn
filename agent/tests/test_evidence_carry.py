@@ -1,0 +1,142 @@
+"""A09. Replay a real overnight position and a late public book in isolated v2."""
+
+import json
+import os
+import subprocess
+import sys
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from src.nautilus_daily import okx, okx_books, okx_daily
+from src.nautilus_daily.contract import DAY, read_binding, read_day
+if __name__ == "__main__":
+    # The independent v2 suite owns the "tests" package during upstream validation.
+    import evidence_daily_sample as sample
+else:
+    from tests import evidence_daily_sample as sample
+
+MIDNIGHT = sample.BEGIN + okx.DAY
+SECOND = sample.FIRST + DAY
+
+
+def _overnight(endpoint, **params):
+    rows = sample._feed(endpoint, **params)
+    if params.get("bar") == "1m":
+        for row in rows:
+            # Preserve the three actual fills at 23:01 and delay the stop until D+1.
+            if sample.BEGIN + 23 * okx.HOUR < int(row[0]) < MIDNIGHT:
+                row[1:5] = ["111", "112", "110", "111"]
+                if len(row) == 9:
+                    row[7] = str(Decimal(row[6]) * 111)
+    return rows
+
+
+def _produce(directory: Path, repair: bool, validation: Path) -> None:
+    """Run through the original P1 CLI with only the external OKX observations simulated."""
+    from examples.backtest.perp_tranche.__main__ import verify
+
+    def books(day, **kwargs):
+        rows = sample._books(day, **kwargs)
+        if day == sample.FIRST and not repair:
+            rows.pop(str(sample.BEGIN + okx.HOUR))
+        return rows
+
+    instrument = directory / "instrument.json"
+    if not repair:
+        instrument.write_text(json.dumps(okx.definition(sample.FILTERS)))
+        if validation == directory / "validation/validation.json":
+            verify(validation.parent)
+    argv = [
+        "okx_daily",
+        "--series",
+        sample.SERIES,
+        "--first",
+        str(sample.FIRST),
+        "--through",
+        str(SECOND),
+        "--root",
+        str(directory / "public"),
+        "--registry",
+        str(directory / "private"),
+        "--validation",
+        str(validation),
+        "--instrument",
+        str(instrument),
+    ]
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(okx, "fetch", _overnight),
+        patch.object(okx_books, "history", books),
+    ):
+        okx_daily.main()
+
+
+def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
+    from src.config.evidence import evidence_settings, v2_paths
+    from src.evidence.daily import publish_run
+    from src.evidence.query import references
+    from src.evidence.store import EvidenceStore
+    from src.projects.shared import get_store
+
+    python, checkout = v2_paths()
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path / "home"))
+    root, dsn = evidence_settings()
+    if not (dsn and python and checkout):
+        pytest.skip("requires independent v2 checkout and disposable PostgreSQL")
+    pytest.importorskip("psycopg")
+    store = EvidenceStore(root, dsn)
+    project = get_store().create_project("A09 overnight").project_id
+    public = tmp_path / "public"
+    proof = os.getenv("VIBE_EVIDENCE_TEST_VALIDATION") or str(tmp_path / "validation/validation.json")
+
+    def run(stage):
+        env = dict(
+            PATH=os.environ["PATH"],
+            PYTHONDONTWRITEBYTECODE="1",
+            PYTEST_ADDOPTS="-p no:cacheprovider",
+            PYTHONPATH=os.pathsep.join(
+                [checkout, str(Path(checkout) / "python"), str(Path(__file__).resolve().parents[1])]
+            ),
+        )
+        subprocess.run([python, "-B", __file__, str(tmp_path), stage, proof], env=env, check=True)
+        receipt = publish_run(store, project, public, tmp_path / "private", sample.SERIES, SECOND)
+        return store.records(store.get(project, receipt))[0]
+
+    original = run("first")
+    carried = dict(time=MIDNIGHT, quantity="1333.4974")
+    assert original["positions"][1] == carried
+    entries = [f for f in original["fills"] if f["time"] <= MIDNIGHT]
+    exits = [f for f in original["fills"] if f["time"] > MIDNIGHT]
+    assert entries[-1]["after"] == exits[0]["before"] == carried["quantity"]
+    assert exits[-1]["after"] == "0"
+
+    revised = run("repair")
+    summary = read_day(public, read_binding(public, sample.SERIES), SECOND)
+    assert summary["revision"] == 2 and "盘口" in summary["reason"]
+    assert original["freeze_id"] != revised["freeze_id"] == summary["freeze_id"]
+    assert revised["positions"] == original["positions"] and revised["fills"] == original["fills"]
+    before, after = [{i["purpose"]: i["snapshot_id"] for i in row["inputs"]} for row in (original, revised)]
+    assert before["book"] != after["book"]
+    assert before["trade"] == after["trade"]
+    refs = references(store, project, before["trade"], MIDNIGHT - 60000, MIDNIGHT + 60000)
+    assert {r["run_id"] for r in refs} == {original["run_id"], revised["run_id"]}
+
+    from src.evidence.query import run_details
+
+    for run_data in (original, revised):
+        identity = {k: run_data[k] for k in ("run_id", "freeze_id", "path_id")}
+        fill = run_data["fills"][0]
+        result = run_details(store, project, **identity, sequence=fill["sequence"])
+        assert result["fills"] == [fill] and result["snapshot_id"] == before["trade"]
+        assert result["bar"]["close_time"] == fill["time"]
+        with pytest.raises(ValueError):
+            run_details(store, project, **dict(identity, freeze_id="0" * 64))
+        with pytest.raises(ValueError):
+            run_details(store, project, **identity, sequence=99999)
+
+
+if __name__ == "__main__":
+    _produce(Path(sys.argv[1]), sys.argv[2] == "repair", Path(sys.argv[3]))

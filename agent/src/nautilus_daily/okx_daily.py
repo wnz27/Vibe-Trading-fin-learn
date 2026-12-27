@@ -20,12 +20,34 @@ def _private_state(root: Path, registry: Path, series: str, proof: Path) -> Path
     return state
 
 
+def register_instrument(state: Path, instrument: Record) -> None:
+    """Pin one instrument before writing any data or observations to a series."""
+    okx.check_swap(instrument)
+    path = state / "instrument.json"
+    if not path.exists():
+        require(
+            not any((state / name).exists() for name in ("quotes", "market", "runs")),
+            "已有历史行情，请另建序列",
+        )
+        _commit(path, instrument)
+    require(parse_record(path.read_bytes()) == instrument, "标的或规则变更，请另建序列")
+
+
+def _source(state: Path) -> Record:
+    path = state / "instrument.json"
+    if not path.exists():
+        return {}  # Unversioned P1 series retain their original BTC filters.
+    instrument = parse_record(path.read_bytes())
+    okx.check_swap(instrument)
+    return {"instrument": instrument}
+
+
 def capture(state: Path, now: datetime) -> None:
     """Keep the first eligible quote. Later wakeups cannot replace it."""
     hour = int(now.replace(minute=0, second=0, microsecond=0).timestamp()) * 1000
     path = state / "quotes" / f"{hour}.json"
     if now.minute == 0 and not path.exists():
-        _commit(path, {"quote": okx.quote(hour)})
+        _commit(path, {"quote": okx.quote(hour, **_source(state))})
 
 
 def _archive(state: Path, day: date, opening: bool) -> Record:
@@ -34,7 +56,7 @@ def _archive(state: Path, day: date, opening: bool) -> Record:
     if len(cached) == 24 or (opening and str(int(start(day).timestamp()) * 1000) in cached):
         return cached
     try:
-        quotes = okx_books.history(day, opening=opening)
+        quotes = okx_books.history(day, opening=opening, **_source(state))
     except HTTPError as exc:
         if exc.code != 404:
             raise
@@ -76,7 +98,8 @@ def _decisions(state: Path, first: date, day: date, data: Record) -> list[int]:
     """Use the pinned strategy to preflight missing BBOs before spending the engine attempt."""
     from examples.backtest.perp_tranche.signals import Settings, Signals
 
-    signals = Signals(okx.TICK, Settings())
+    instrument = _source(state).get("instrument", okx.DEFAULT)
+    signals = Signals(Decimal(instrument["price_step"]), Settings())
     current = first
     while current < day:
         feed = parse_record((state / "market" / f"{current}.json").read_bytes())
@@ -109,7 +132,7 @@ def _prepare(state: Path, day: date, first: date) -> None:
     if path.exists():
         return
     quotes = _quotes(state, day)
-    data = okx.snapshot(day, first)
+    data = okx.snapshot(day, first, **_source(state))
     if len(quotes) < 24:
         for decision in _decisions(state, first, day, data):
             require(str(decision) in quotes, f"入场盘口尚未发布 {decision}")
@@ -123,14 +146,15 @@ def process(root: Path, registry: Path, series: str, proof: Path, first: date, d
     if any(receipt_dir(root, registry, series, day).glob("*.json")):
         return
     require(not attempt_path(registry, series, day).exists(), "已有研究尝试，请核对退出记录")
-    from .okx_replay import PATH_ID, check_history, digest, validated
+    from .okx_replay import check_history, digest, path_id, validated
 
     validated(proof)
+    instrument = _source(state).get("instrument", okx.DEFAULT)
     previous = None
     if day > first:
         previous = _registered(root, read_binding(root, series), day - DAY, registry, None)
         days = (first + i * DAY for i in range((day - first).days))
-        check_history(previous, first, {str(d): digest(state / "market" / f"{d}.json") for d in days})
+        check_history(previous, first, {str(d): digest(state / "market" / f"{d}.json") for d in days}, instrument)
     _prepare(state, day, first)
     status = upstream.main(
         [
@@ -149,7 +173,7 @@ def process(root: Path, registry: Path, series: str, proof: Path, first: date, d
             "--planned",
             start(day + DAY).isoformat(),
             "--bind-path",
-            PATH_ID,
+            path_id(instrument),
             "--",
             sys.executable,
             "-m",
@@ -170,6 +194,7 @@ def main() -> None:
     parser.add_argument("--series", required=True)
     parser.add_argument("--validation", type=Path, required=True)
     parser.add_argument("--first", type=date.fromisoformat, required=True)
+    parser.add_argument("--instrument", type=Path, help="Pin an OKX instrument definition for this series")
     parser.add_argument("--through", type=date.fromisoformat, help="Run once through this UTC day and publish it")
     args = parser.parse_args()
     state = _private_state(args.root, args.registry, args.series, args.validation)
@@ -184,6 +209,8 @@ def _cycle(args: argparse.Namespace) -> None:
 
     registry = resume(args.root, args.registry, args.series)
     state = _private_state(args.root, registry, args.series, args.validation)
+    if args.instrument:
+        register_instrument(state, parse_record(args.instrument.read_bytes()))
     now = datetime.now(UTC)
     if args.through:
         require(args.first <= args.through < now.date(), "研究日不在已结束区间")
