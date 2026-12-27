@@ -13,8 +13,7 @@ FACT = ("issuer", "period", "metric", "unit")
 KINDS = ("news", "fundamentals")
 
 
-def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
-    """Deduplicate each public edition without moving revisions back to first publication."""
+def _check_scope(kind: str, scope: dict) -> None:
     require(
         scope.keys() <= {"source", "coverage", "start", "end", "limitation", "actual_start", "actual_end"}
         and all(
@@ -27,10 +26,12 @@ def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
         kind in KINDS
         and scope["coverage"] in ("complete", "partial", "unavailable", "unknown")
         and type(scope["start"]) is type(scope["end"]) is int
-        and scope["start"] < scope["end"]
-        and scope["source"],
+        and scope["start"] < scope["end"],
         "Invalid event source or coverage",
     )
+
+
+def _check_coverage(scope: dict, rows: list[dict]) -> None:
     if "actual_start" in scope or "actual_end" in scope:
         start, end = scope.get("actual_start"), scope.get("actual_end")
         require(
@@ -41,70 +42,109 @@ def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
             "Contradictory disclosure coverage",
         )
     require(scope["coverage"] != "unavailable" or not rows, "Unavailable source returned records")
-    editions: dict[tuple, dict] = {}
-    for original in rows:
-        row = original.copy()
-        allowed = {
-            "id",
-            "published_at",
-            "available_at",
-            "collected_at",
-            "url",
-            "source_timezone",
-            "occurred_at",
-            "published_date",
-        }
-        allowed.update(("title", "summary") if kind == "news" else (*FACT, "value"))
-        require(
-            row.keys() <= allowed and row["id"] and all(type(v) in (str, int, type(None)) for v in row.values()),
-            "Unknown or private disclosure fields",
-        )
-        for value in row.values():
-            if isinstance(value, str):
-                require(
-                    not find_sensitive(value) and not re.search(r"(?:^|\s)(?:/|[A-Za-z]:\\)", value),
-                    "Sensitive disclosure",
-                )
-        require(
-            all(type(row[k]) is int for k in ("collected_at", "occurred_at") if k in row), "Invalid observation time"
-        )
-        if "url" in row:
-            url = urlsplit(row["url"])
+
+
+def _check_url(value: str) -> None:
+    url = urlsplit(value)
+    require(
+        url.scheme == "https"
+        and url.hostname
+        and not url.username
+        and not url.password
+        and not any(
+            re.search(r"token|secret|signature|password|api[_-]?key", key, re.I) for key, _ in parse_qsl(url.query)
+        ),
+        "Invalid evidence URL",
+    )
+
+
+def _check_fields(kind: str, row: dict) -> None:
+    allowed = {
+        "id",
+        "published_at",
+        "available_at",
+        "collected_at",
+        "url",
+        "source_timezone",
+        "occurred_at",
+        "published_date",
+    }
+    allowed.update(("title", "summary") if kind == "news" else (*FACT, "value"))
+    require(
+        row.keys() <= allowed and row["id"] and all(type(v) in (str, int, type(None)) for v in row.values()),
+        "Unknown or private disclosure fields",
+    )
+    for value in row.values():
+        if isinstance(value, str):
             require(
-                url.scheme == "https"
-                and url.hostname
-                and not url.username
-                and not url.password
-                and not any(
-                    re.search(r"token|secret|signature|password|api[_-]?key", key, re.I)
-                    for key, _ in parse_qsl(url.query)
-                ),
-                "Invalid evidence URL",
+                not find_sensitive(value) and not re.search(r"(?:^|\s)(?:/|[A-Za-z]:\\)", value),
+                "Sensitive disclosure",
             )
-        if kind == "news":
-            require(row.get("title") and row.get("url"), "Missing news source")
-        else:
-            require(all(row[k] for k in FACT) and Decimal(row["value"]).is_finite(), "Invalid financial fact")
-        public = row.get("published_at")
-        if "published_date" in row:
-            day = date.fromisoformat(row["published_date"]) + timedelta(days=1)
-            zone = row.get("source_timezone")
-            public = int(datetime.combine(day, time(), ZoneInfo(zone)).timestamp() * 1000) if zone else None
-        row["published_at"] = public
-        available = row.get("available_at", public)
-        row["available_at"] = max(public, available) if type(public) is int and type(available) is int else None
-        key = (*_identity(kind, row), public, row["available_at"])
-        prior = editions.setdefault(key, row)
-        require(
-            {k: v for k, v in prior.items() if k != "collected_at"}
-            == {k: v for k, v in row.items() if k != "collected_at"},
-            "Conflicting event edition",
-        )
-    return sorted(editions.values(), key=lambda r: (r["published_at"] or 0, r["id"]))
+    require(all(type(row[k]) is int for k in ("collected_at", "occurred_at") if k in row), "Invalid observation time")
+
+
+def _public_time(row: dict) -> int | None:
+    if "published_date" in row:
+        day = date.fromisoformat(row["published_date"]) + timedelta(days=1)
+        zone = row.get("source_timezone")
+        return int(datetime.combine(day, time(), ZoneInfo(zone)).timestamp() * 1000) if zone else None
+    public = row.get("published_at")
+    return public if type(public) is int else None
+
+
+def _edition(kind: str, row: dict) -> dict:
+    _check_fields(kind, row)
+    if "url" in row:
+        _check_url(row["url"])
+    if kind == "news":
+        require(row.get("title") and row.get("url"), "Missing news source")
+    else:
+        require(all(row[k] for k in FACT) and Decimal(row["value"]).is_finite(), "Invalid financial fact")
+    public = _public_time(row)
+    available = row.get("available_at", public)
+    known = max(public, available) if public is not None and type(available) is int else None
+    return dict(row, published_at=public, available_at=known)
+
+
+def content(row: dict) -> dict:
+    """Local collection attempts do not define a source edition."""
+    return {k: v for k, v in row.items() if k != "collected_at"}
 
 
 def _identity(kind: str, row: dict) -> tuple:
     return (row["id"],) if kind == "news" else tuple(row[k] for k in FACT)
+
+
+def _later(previous: dict, row: dict) -> bool:
+    return all(
+        previous[k] is not None and row[k] is not None and previous[k] < row[k]
+        for k in ("published_at", "available_at")
+    )
+
+
+def prepare(kind: str, scope: dict, rows: list[dict], prior: list[dict]) -> list[dict]:
+    """Preserve the original observations of each supplied event, including its earlier editions."""
+    _check_scope(kind, scope)
+    _check_coverage(scope, rows)
+    incoming = [_edition(kind, row) for row in rows]
+    identities = {_identity(kind, row) for row in incoming}
+    history = [row for row in prior if _identity(kind, row) in identities]
+
+    def order(row: dict) -> tuple:
+        return (row["published_at"] is None, row["published_at"], row["id"])
+
+    editions: dict[tuple, dict] = {}
+    latest: dict[tuple, dict] = {}
+    for row in history + sorted(incoming, key=order):
+        identity = _identity(kind, row)
+        key = (*identity, row["published_at"])
+        if key in editions:
+            require(content(editions[key]) == content(row), "Conflicting event edition")
+            continue
+        if identity in latest:
+            require(_later(latest[identity], row), "Ambiguous or backdated event edition")
+        latest[identity] = editions[key] = row
+    return sorted(editions.values(), key=order)
 
 
 def changes(kind: str, scope: dict, prior: list[dict], rows: list[dict]) -> dict:
@@ -115,7 +155,7 @@ def changes(kind: str, scope: dict, prior: list[dict], rows: list[dict]) -> dict
     start = scope["end"]
 
     def editions(records: list[dict]) -> dict:
-        return {tuple(sorted((k, v) for k, v in r.items() if k != "collected_at")): r for r in records}
+        return {(*_identity(kind, r), r["published_at"]): r for r in records}
 
     before, after = editions(prior), editions(rows)
     for key in after.keys() - before.keys():

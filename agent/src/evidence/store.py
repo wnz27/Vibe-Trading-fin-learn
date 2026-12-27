@@ -13,6 +13,22 @@ from .index import Index
 from . import catalog, disclosures
 
 
+def _revision(identity: dict, prior: dict | None, reason: str | None, changes: dict | None) -> dict:
+    if not prior:
+        return {}
+    require(
+        isinstance(reason, str)
+        and 0 < len(reason) <= 200
+        and not disclosures.find_sensitive(reason)
+        and not re.search(r"[/\\]", reason),
+        "Invalid or private correction reason",
+    )
+    previous = prior["identity"]
+    if identity | {"revision": previous["revision"]} == previous:
+        return previous["revision"]
+    return dict(previous=prior["id"], reason=reason, changes=changes)
+
+
 class EvidenceStore(Index):
     """Operator publication API. Vibe only uses the read methods."""
 
@@ -25,24 +41,15 @@ class EvidenceStore(Index):
         rows: list,
         *,
         links: dict | None = None,
-        revision: dict | None = None,
+        prior: dict | None = None,
+        reason: str | None = None,
+        changes: dict | None = None,
+        collected_at: list[int] | None = None,
     ) -> str:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if revision:
-            reason = revision["reason"]
-            require(
-                isinstance(reason, str)
-                and 0 < len(reason) <= 200
-                and not disclosures.find_sensitive(reason)
-                and not re.search(r"[/\\]", reason),
-                "Invalid or private correction reason",
-            )
-        content = rows
-        if kind in disclosures.KINDS:
-            content = [{k: v for k, v in r.items() if k != "collected_at"} for r in rows]
-        identity = dict(
-            kind=kind, instrument=instrument, series=series, checksum=digest({"rows": content}), revision=revision or {}
-        )
+        content = [disclosures.content(r) for r in rows] if kind in disclosures.KINDS else rows
+        identity = dict(kind=kind, instrument=instrument, series=series, checksum=digest({"rows": content}))
+        identity["revision"] = _revision(identity, prior, reason, changes)
         if links:
             identity["links"] = digest(links)
         key = digest(identity)
@@ -50,10 +57,9 @@ class EvidenceStore(Index):
             check_id(project, "prj")
             log = self.root / "attempts" / project
             log.mkdir(parents=True, exist_ok=True)
-            collected = sorted({r["collected_at"] for r in rows if type(r.get("collected_at")) is int})
             with (log / f"{key}.jsonl").open("a", encoding="utf-8") as attempts:
                 attempts.write(
-                    json.dumps(dict(attempted_at=time.time_ns() // 1_000_000, collected_at=collected)) + "\n"
+                    json.dumps(dict(attempted_at=time.time_ns() // 1_000_000, collected_at=collected_at or [])) + "\n"
                 )
         with TemporaryDirectory(dir=self.root) as temp:
             directory = Path(temp)
@@ -84,10 +90,8 @@ class EvidenceStore(Index):
         previous: str | None = None,
         reason: str | None = None,
     ) -> str:
-        revision = {}
-        rows = disclosures.prepare(kind, series, rows)
-        if previous:
-            prior = self.get(project, previous)
+        prior = self.get(project, previous) if previous else None
+        if prior:
             require(
                 prior["kind"] == kind
                 and prior["identity"]["instrument"] == instrument
@@ -95,10 +99,21 @@ class EvidenceStore(Index):
                 and reason,
                 "Incompatible disclosure revision",
             )
-            revision = dict(
-                previous=previous, reason=reason, changes=disclosures.changes(kind, series, self.records(prior), rows)
-            )
-        return self._publish(project, kind, instrument, series, rows, revision=revision)
+        old = self.records(prior) if prior else []
+        editions = disclosures.prepare(kind, series, rows, old)
+        collected = sorted({r["collected_at"] for r in rows if "collected_at" in r})
+        changes = disclosures.changes(kind, series, old, editions) if prior else None
+        return self._publish(
+            project,
+            kind,
+            instrument,
+            series,
+            editions,
+            prior=prior,
+            reason=reason,
+            changes=changes,
+            collected_at=collected,
+        )
 
     def read_events(self, project: str, key: str, cutoff: int) -> dict:
         data = self.get(project, key)
@@ -148,7 +163,8 @@ class EvidenceStore(Index):
         for key in sorted(set(events)):
             data = self.get(project, key)
             require(
-                data["kind"] in disclosures.KINDS and data["identity"]["instrument"] == primary["identity"]["instrument"],
+                data["kind"] in disclosures.KINDS
+                and data["identity"]["instrument"] == primary["identity"]["instrument"],
                 "Wrong research instrument",
             )
             self.records(data)
@@ -171,9 +187,12 @@ class EvidenceStore(Index):
         reason: str | None = None,
     ) -> str:
         """Publish an immutable Catalog version. Never replace a prior object."""
-        revision = {}
-        if previous:
-            before = self.get(project, previous)["identity"]
+        indexed = catalog.index_rows(rows)
+        rows = sorted(rows, key=lambda row: row["time"])
+        prior = self.get(project, previous) if previous else None
+        changes = None
+        if prior:
+            before = prior["identity"]
             require(
                 before["kind"] == "catalog"
                 and before["instrument"]["id"] == instrument["id"]
@@ -182,13 +201,13 @@ class EvidenceStore(Index):
                 and len(reason) <= 200,
                 "Invalid correction",
             )
-            prior = before["series"]
+            scope = before["series"]
             require(
-                all(series[k] == prior[k] for k in ("interval", "price_type", "adjustment")), "Incompatible correction"
+                all(series[k] == scope[k] for k in ("interval", "price_type", "adjustment")), "Incompatible correction"
             )
-            old = self.read_market(project, previous, prior["start"], prior["end"], 2**63 - 1)
-            revision = dict(previous=previous, reason=reason, changes=_changes(old["bars"], rows, series))
-        return self._publish(project, "catalog", instrument, series, rows, revision=revision)
+            old = self.read_market(project, prior["id"], scope["start"], scope["end"], 2**63 - 1)
+            changes = _changes(old["bars"], indexed, series)
+        return self._publish(project, "catalog", instrument, series, rows, prior=prior, reason=reason, changes=changes)
 
     def read_market(self, project: str, key: str, start: int, end: int, cutoff: int) -> dict:
         """Read only the selected object, with exclusive end and a fixed decision instant."""
@@ -231,30 +250,38 @@ class EvidenceStore(Index):
         return self._publish(project, kind, instrument, series, rows)
 
 
-def _changes(old: list[dict], rows: list[dict], series: dict) -> dict:
+def _value_changes(before: dict, after: dict) -> list[str]:
+    return [
+        k
+        for k in ("open", "high", "low", "close", "raw_volume")
+        if before[k] is not None and Decimal(before[k]) != Decimal(after[k])
+    ]
+
+
+def _bar_changes(before: dict | None, after: dict | None) -> list[str]:
+    if not after or after.get("confirmed") is not True:
+        return ["coverage"]
+    times = [after[k] for k in ("published_at", "available_at") if k in after]
+    require(all(type(t) is int for t in times), "Unknown correction availability")
+    if not before:
+        require(times, "Missing backfill availability")
+        return ["coverage"]
+    if before["raw_volume"] is not None and after.get("raw_volume") is None:
+        return ["coverage"]
+    changed = _value_changes(before, after)
+    known = max([before["close_time"], *times])
+    prior = before["available_at"]
+    require(known > prior if changed else known >= prior, "Invalid correction availability")
+    if known != prior:
+        changed.append("available_at")
+    return changed
+
+
+def _changes(old: list[dict], after: dict[int, dict], series: dict) -> dict:
     before = {r["time"]: r for r in old}
-    after = {r["time"]: r for r in rows}
     changes = {}
     for t in before.keys() | after.keys():
-        if t not in before or t not in after:
-            if t in after and after[t].get("confirmed"):
-                require("published_at" in after[t] or "available_at" in after[t], "Missing backfill availability")
-            changes[t] = ["coverage"]
-            continue
-        changed = [
-            k
-            for k in ("open", "high", "low", "close", "raw_volume")
-            if after[t].get(k) is not None and Decimal(before[t][k]) != Decimal(after[t][k])
-        ]
-        close = before[t]["close_time"]
-        known = max(after[t].get("published_at", close), after[t].get("available_at", close))
-        if changed or before[t]["available_at"] > close:
-            require("published_at" in after[t] or "available_at" in after[t], "Missing correction availability")
-            require(known >= before[t]["available_at"], "Correction predates prior availability")
-        if not after[t].get("confirmed") or before[t]["raw_volume"] is not None and after[t].get("raw_volume") is None:
-            changed.append("coverage")
-        if known != before[t]["available_at"]:
-            changed.append("available_at")
+        changed = _bar_changes(before.get(t), after.get(t))
         if changed:
             changes[t] = changed
     if not changes:

@@ -194,14 +194,16 @@ def _validate_series(instrument: dict, series: dict) -> None:
         raise ValueError("invalid multiplier or series")
 
 
-def _index(rows: list[dict]) -> dict[int, dict]:
+def index_rows(rows: list[dict]) -> dict[int, dict]:
+    """Reject conflicts before sorting or hashing. JSON distinguishes true from 1."""
     indexed: dict[int, dict] = {}
     for source in rows:
-        if source.keys() - _ROW or type(source["time"]) is not int:
+        if source.keys() - _ROW or type(source.get("time")) is not int:
             raise ValueError("invalid or private candle fields")
         t = source["time"]
-        if source != indexed.setdefault(t, source):
+        if t in indexed and _encode(indexed[t]) != _encode(source):
             raise ValueError(f"conflicting candles at {t}")
+        indexed[t] = source
     return indexed
 
 
@@ -265,7 +267,7 @@ def publish(
 ) -> dict:
     """Write and round-trip an unpublished staging directory. The caller seals its manifest."""
     _validate_series(instrument, series)
-    indexed = _index(rows)
+    indexed = index_rows(rows)
     duplicates = len(rows) - len(indexed)
     bars, details, quality = _candles(instrument, series, indexed)
     coverage = series.get("coverage", "complete")
