@@ -119,6 +119,43 @@ def test_receipt_distinguishes_republished_input_from_original_report(review):
     assert repeated["input_revision"] == 2
 
 
+@pytest.mark.parametrize("action", ["repeat", "correct", "recover"])
+def test_cached_link_to_another_day_cannot_reuse_or_amend_its_note(review, replay, tmp_path, monkeypatch, action):
+    from datetime import timedelta
+
+    store, job, path = review
+    root, run = replay
+    other_day = FIRST + timedelta(days=1)
+    publish(root, SERIES, other_day, run=run)
+    original = replay_day(job.id, FIRST)
+    other = replay_day(job.id, other_day)
+    cache = tmp_path / "home" / "scheduled_research" / "nautilus" / job.id / f"{FIRST}.json"
+    if action != "repeat":
+        data = json.loads(path.read_bytes())
+        write(path.with_name("2.json"), dict(data, revision=2, supersedes=1, reason="更正事件", signals=2))
+    if action == "recover":
+        def interrupted(**kwargs):
+            raise OSError("filing interrupted")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(store, "save_note", interrupted)
+            assert replay_day(job.id, FIRST)["outcome"] == "failed"
+        state = json.loads(cache.read_bytes())
+        state["pending"]["previous"] = other["project_revision"]
+    else:
+        state = json.loads(cache.read_bytes())
+        state["history"][0]["project_revision"] = other["project_revision"]
+    write(cache, state)
+
+    calls = []
+    monkeypatch.setattr(report, "authorized_model", lambda: ("offline", lambda _: calls.append(1) or '["execution"]'))
+    result = replay_day(job.id, FIRST)
+    assert result["outcome"] == "failed" and "project_revision" not in result
+    assert not calls
+    for receipt in (original, other):
+        assert len(store.filed_revision(receipt["project_revision"])[1]) == 1
+
+
 def test_only_the_selected_project_is_reserved_for_diagnostics(review, daily, monkeypatch):
     store, job, _ = review
     replay_day(job.id, FIRST)
@@ -320,6 +357,20 @@ def test_recovery_rejects_misplaced_pending_report(review, monkeypatch, tmp_path
     result = replay_day(job.id, day)
     assert result["outcome"] == "failed" and "project_revision" not in result
     assert not store.list_notes(job.project_id)
+
+
+def test_missing_active_evidence_returns_failed_receipt_without_retrying_model(review, tmp_path, monkeypatch):
+    store, job, _ = review
+    original = replay_day(job.id, FIRST)
+    cache = tmp_path / "home" / "scheduled_research" / "nautilus" / job.id / f"{FIRST}.json"
+    state = json.loads(cache.read_bytes())
+    state["active"] = "missing"
+    write(cache, state)
+    monkeypatch.setattr(report, "authorized_model", lambda: pytest.fail("unexpected paid call"))
+    result = replay_day(job.id, FIRST)
+    assert result["outcome"] == "failed" and "指纹" in result["error"]
+    assert default_store().get(job.id).run_history[0] == result
+    assert len(store.filed_revision(original["project_revision"])[1]) == 1
 
 
 def test_supplement_requires_matching_project_and_facts_receipt(review, monkeypatch, tmp_path):

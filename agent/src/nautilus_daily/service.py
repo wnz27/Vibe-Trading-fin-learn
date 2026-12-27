@@ -337,22 +337,26 @@ def _read_summary(
     return None, error
 
 
+def _filed_review(job: ScheduledResearchJob, entry: Record) -> NoteRevision:
+    """A revision in the right project may belong to a different series or day."""
+    note, _ = get_store().filed_revision(entry["project_revision"])
+    require(note.project_id == job.project_id, "归档项目不一致")
+    require(
+        note.is_nautilus_review
+        and note.evidence[0].get("job") == job.id
+        and note.evidence[0].get("outcome") == entry["outcome"],
+        "归档任务不一致",
+    )
+    require(note.evidence[0].get("fingerprint") == entry["fingerprint"], "归档证据指纹不符")
+    return note
+
+
 def _filed_facts(job: ScheduledResearchJob, day: date, last: Record) -> Record:
     # Only the immutable project revision is authoritative for a paid supplement.
     require(last.get("outcome") == "facts", "没有可补充解释的事实版")
-    note, _ = get_store().filed_revision(last["project_revision"])
-    require(note.project_id == job.project_id and note.evidence, "归档项目不一致")
-    evidence = note.evidence[0]
-    require(
-        evidence.get("job") == job.id and evidence.get("outcome") == "facts",
-        "归档任务不一致",
-    )
-    summary = evidence["summary"]
+    summary = _filed_review(job, last).evidence[0]["summary"]
     validate(summary, job.config["binding"], day, summary["revision"])
-    require(
-        fingerprint(summary) == evidence["fingerprint"] == last["fingerprint"],
-        "归档证据指纹不符",
-    )
+    require(fingerprint(summary) == last["fingerprint"], "归档证据指纹不符")
     return summary
 
 
@@ -474,7 +478,8 @@ def _review(
         _check_receipt(job, day, entry)
     last = history[-1] if history else {}
     if "active" in state:
-        last = next(h for h in reversed(history) if h["fingerprint"] == state["active"])
+        last = next((h for h in reversed(history) if h["fingerprint"] == state["active"]), {})
+        require(last, "归档历史中未找到当前证据指纹")
     fresh = "pending" not in state
     if not fresh:
         _check_receipt(job, day, state["pending"])
@@ -539,6 +544,9 @@ def _finish_review(
 ) -> Record:
     entry: report.ReviewEntry = state["pending"]
     summary = entry["summary"]
+    require(entry["previous"] == last.get("project_revision"), "归档前版不一致")
+    if last:
+        _filed_review(job, last)
     receipt.update(
         input_revision=(summary or {}).get("revision"), fingerprint=entry["fingerprint"]
     )
@@ -582,8 +590,7 @@ def run_review(
                 outcome=result["outcome"], error=result["error"], result="completed"
             )
             if "project_revision" in result:
-                note, _ = get_store().filed_revision(result["project_revision"])
-                require(note.project_id == job.project_id, "归档项目不一致")
+                note = _filed_review(job, result)
                 receipt.update(
                     project_filing="filed",
                     filed_project_id=note.project_id,
