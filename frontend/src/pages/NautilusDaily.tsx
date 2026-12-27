@@ -144,6 +144,7 @@ function recoveryActions(canExplain: boolean) {
 type RunResult = {
   outcome: NautilusOutcome;
   research_date: string;
+  repaired_dates?: string[];
   filed_project_id?: string;
   project_revision?: string;
   error?: string;
@@ -162,6 +163,9 @@ function RecoveryResult({ result }: { result: RunResult | string | undefined }) 
         <a className="text-primary underline" href={`/projects/${encodeURIComponent(result.filed_project_id)}?note=${encodeURIComponent(result.project_revision)}`}>
           {result.research_date} UTC ↗
         </a>
+      )}
+      {!!result.repaired_dates?.length && (
+        <span className="block">{t("scheduled.nautilus.repaired")} · {result.repaired_dates.join(", ")}</span>
       )}
     </span>
   );

@@ -1127,6 +1127,7 @@
       "preview": "連携を確認",
       "day": "UTC 研究日",
       "run": "直近の日次レビューを実行",
+      "repaired": "過去の板情報で更新済み",
       "running": "実行中…",
       "backfill": "補完",
       "supplement": "解釈を追加",

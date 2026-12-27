@@ -1127,6 +1127,7 @@
       "preview": "预览绑定",
       "day": "UTC 研究日",
       "run": "手动复盘上一日（UTC）",
+      "repaired": "已用历史盘口修订复盘",
       "running": "运行中…",
       "backfill": "补报",
       "supplement": "补充解释",

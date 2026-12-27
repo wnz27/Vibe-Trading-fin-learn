@@ -1133,6 +1133,7 @@
       "preview": "Preview binding",
       "day": "UTC research day",
       "run": "Run latest day",
+      "repaired": "Updated from historical order books",
       "running": "Running…",
       "backfill": "Backfill",
       "supplement": "Add interpretation",

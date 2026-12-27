@@ -1127,6 +1127,7 @@
       "preview": "연결 미리 보기",
       "day": "UTC 연구일",
       "run": "최근 일자 실행",
+      "repaired": "과거 호가창 데이터로 업데이트됨",
       "running": "실행 중…",
       "backfill": "보완",
       "supplement": "해석 추가",

@@ -136,11 +136,13 @@ it("runs the latest closed day without choosing a date or resuming the schedule"
   const refresh = vi.fn().mockResolvedValue(undefined);
   vi.mocked(request).mockResolvedValueOnce({
     outcome: "review", research_date: "2026-12-26", filed_project_id: "p1", project_revision: "note_r1@abc",
+    repaired_dates: ["2026-12-24", "2026-12-25"],
   });
   render(<NautilusRecovery id="okx" refresh={refresh} canRun />);
   fireEvent.click(screen.getByRole("button", { name: "Run latest day" }));
   expect(screen.getByRole("button", { name: /Running/ })).toBeDisabled();
   expect(await screen.findByRole("link", { name: /2026-12-26/ })).toHaveAttribute("href", "/projects/p1?note=note_r1%40abc");
+  expect(screen.getByText("Updated from historical order books · 2026-12-24, 2026-12-25")).toBeVisible();
   expect(request).toHaveBeenLastCalledWith("/scheduled-runs/okx/nautilus/run", { method: "POST" }, expect.any(Number));
   expect(refresh).toHaveBeenCalledOnce();
 });
