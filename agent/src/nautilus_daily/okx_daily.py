@@ -183,6 +183,7 @@ def process(root: Path, registry: Path, series: str, proof: Path, first: date, d
             str(state.resolve()),
             str(proof),
             str(first),
+            str(day),
             str(previous or ""),
         ]
     )

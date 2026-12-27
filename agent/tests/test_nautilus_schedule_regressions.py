@@ -246,6 +246,17 @@ def test_run_latest_hidden_without_absolute_executable(latest_job, tmp_path, mon
     assert not _job_to_response(latest_job).nautilus_can_run
 
 
+def test_manual_runner_requires_both_simulation_and_okx_source(tmp_path, monkeypatch):
+    from src.nautilus_daily.manual import runner
+
+    program = tmp_path / "run"
+    program.touch(mode=0o700)
+    monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", str(program))
+    assert runner(dict(mode="simulation", source_task="okx-perp-v2")) == program
+    assert runner(dict(mode="live", source_task="okx-perp-v2")) is None
+    assert runner(dict(mode="simulation", source_task="other")) is None
+
+
 def test_unbinding_during_manual_production_blocks_model_and_filing(project, daily, latest_job, client, monkeypatch):
     from src.nautilus_daily import manual, report
     from src.nautilus_daily.exporter import publish, register

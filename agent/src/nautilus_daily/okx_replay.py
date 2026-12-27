@@ -2,7 +2,6 @@
 
 import gzip
 import hashlib
-import os
 import sys
 from dataclasses import asdict
 from datetime import date
@@ -221,11 +220,11 @@ def produce(state: Path, proof: Path, first: date, day: date, previous: Path | N
 
 
 if __name__ == "__main__":
-    _, state, proof, first, previous = sys.argv
+    _, state, proof, first, day, previous = sys.argv
     produce(
         Path(state),
         Path(proof),
         date.fromisoformat(first),
-        date.fromisoformat(os.environ["NAUTILUS_RESEARCH_DATE"]),
+        date.fromisoformat(day),
         Path(previous) if previous else None,
     )
