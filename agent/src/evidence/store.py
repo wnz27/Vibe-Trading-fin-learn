@@ -112,6 +112,9 @@ class EvidenceStore(Index):
         reason: str | None = None,
     ) -> str:
         prior = self.get(project, previous) if previous else None
+        incoming = disclosures.validate(kind, series, rows)
+        old: list[dict] = []
+        history: list[dict] = []
         if prior:
             require(
                 prior["kind"] == kind
@@ -120,13 +123,8 @@ class EvidenceStore(Index):
                 and reason,
                 "Incompatible disclosure revision",
             )
-        incoming = disclosures.validate(kind, series, rows)
-        old = self.records(prior) if prior else []
-        history = (
-            self._missing_history(project, prior, old, incoming, lambda r: disclosures.event_key(kind, r))
-            if prior
-            else []
-        )
+            old = self.records(prior)
+            history = self._missing_history(project, prior, old, incoming, lambda r: disclosures.event_key(kind, r))
         editions = disclosures.prepare(kind, incoming, old + history)
         collected = sorted({r["collected_at"] for r in rows if "collected_at" in r})
         changes = disclosures.changes(kind, series, old, editions) if prior else None
