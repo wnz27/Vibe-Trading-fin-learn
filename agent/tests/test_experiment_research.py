@@ -116,6 +116,13 @@ def test_news_correction_has_its_own_availability_and_project_grant(
         [],
     )
     markets = [dict(instrument=DEFAULT["id"], start=start, end=end)]
+    # A damaged publication must not hide later accessible evidence.
+    news = store.find(project, kind="news")
+    broken = dict(news[0], id="0" * 64)
+    with patch.object(EvidenceStore, "find", side_effect=[[broken, *news], []]):
+        partial = evidence(project, [], QUESTION, markets)
+    assert any("不可用" in msg for msg in partial["unknown"])
+    assert partial["against"][0]["snapshot_id"] == correction
     result = evidence(project, [], QUESTION, markets)
     assert result["support"][0]["snapshot_id"] == original
     (item,) = result["against"]

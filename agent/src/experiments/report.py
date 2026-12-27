@@ -66,9 +66,37 @@ def _timings(events: list[dict]) -> list[str]:
             continue
         elapsed = at["arrive"] - at["submit"]
         end = at.get("fill", at.get("cancel"))
-        wait = f"{end-at['arrive']} ms" if end is not None else "未撮合"
+        wait = f"{end - at['arrive']} ms" if end is not None else "未撮合"
         lines.append(f"- B · {order} · 委托延迟 {elapsed} ms · 等待分钟收盘 {wait}")
     return lines
+
+
+def _tables(lines: list[str], result: dict) -> dict:
+    citations = {}
+    for section, label in (("whole", "整段"), ("paired", "同信号入场")):
+        table = result[section]
+        lines.extend(["", f"### {label}", "", "| 指标 | A | B | A − B |", "|---|---:|---:|---:|"])
+        for field, name in METRICS.items():
+            if field in table["A"]:
+                values = " | ".join(_display(table[k][field]) for k in ("A", "B", "delta"))
+                lines.append(f"| {name} | {values} |")
+                if section == "paired" and field in {"fee_per_10000", "completion"}:
+                    citations[field] = len("\n".join(lines).splitlines())
+    return citations
+
+
+def _research_notes(lines: list[str], plan: dict, run: dict, comparisons: dict) -> None:
+    lines.extend(["", "## 研究依据与反证", plan["evidence"]["scope"]])
+    for side, label in (("support", "支持线索"), ("against", "反例")):
+        lines.extend(f"- {label} · {c['revision_id']} L{c['line']} · {c['text']}" for c in plan["evidence"][side])
+    if remarks := explanation(plan["evidence"], comparisons):
+        lines.extend(["", "## 解释", *remarks])
+    lines.extend(["", *plan["evidence"]["unknown"], "下一步按事件核对未成交原因、有效盘口与资金费结算。"])
+    if "original_run_id" in run:
+        lines.append(
+            f"原运行 {run['original_run_id']} · "
+            + ("业务结果一致" if run["status"] == "complete" and run["difference"] is None else "复现未通过")
+        )
 
 
 def render(state: dict, run: dict, archive: dict) -> tuple[str, dict]:
@@ -94,35 +122,16 @@ def render(state: dict, run: dict, archive: dict) -> tuple[str, dict]:
             lines.extend([f"缺口 · {key} · {value}" for key, value in run["progress"].items() if key.startswith(base)])
             continue
         result = comparisons[base]
-        citations[base] = {}
         lines.extend(
             [result["verdict"], *result["reasons"], f"配对 {len(result['included'])} · 排除 {len(result['excluded'])}"]
         )
-        for section, label in (("whole", "整段"), ("paired", "同信号入场")):
-            table = result[section]
-            lines.extend(["", f"### {label}", "", "| 指标 | A | B | A − B |", "|---|---:|---:|---:|"])
-            for field, name in METRICS.items():
-                if field in table["A"]:
-                    values = " | ".join(_display(table[k][field]) for k in ("A", "B", "delta"))
-                    lines.append(f"| {name} | {values} |")
-                    if section == "paired" and field in {"fee_per_10000", "completion"}:
-                        citations[base][field] = len("\n".join(lines).splitlines())
+        citations[base] = _tables(lines, result)
         lines.extend(_timings(archive["paths"][base + "-B"]["events"]))
         for row in result["excluded"]:
             lines.append(f"- 排除 {row['signal_id']} · {'、'.join(row['reasons'])}")
         for event in result["anomalies"]:
             lines.append(f"- 待核对 {base}-{event['arm']} #{event['sequence']} · {event['reason']}")
-    lines.extend(["", "## 研究依据与反证", plan["evidence"]["scope"]])
-    for side, label in (("support", "支持线索"), ("against", "反例")):
-        lines.extend(f"- {label} · {c['revision_id']} L{c['line']} · {c['text']}" for c in plan["evidence"][side])
-    if remarks := explanation(plan["evidence"], comparisons):
-        lines.extend(["", "## 解释", *remarks])
-    lines.extend(["", *plan["evidence"]["unknown"], "下一步按事件核对未成交原因、有效盘口与资金费结算。"])
-    if "original_run_id" in run:
-        lines.append(
-            f"原运行 {run['original_run_id']} · "
-            + ("业务结果一致" if run["status"] == "complete" and run["difference"] is None else "复现未通过")
-        )
+    _research_notes(lines, plan, run, comparisons)
     return "\n".join(lines), citations
 
 

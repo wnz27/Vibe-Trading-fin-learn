@@ -74,10 +74,7 @@ def _quality(store: EvidenceStore, data: dict, item: dict) -> list[str]:
     return [] if rows else [f"book · {start}–{end} 无历史盘口"]
 
 
-def _market(store: EvidenceStore, trade: dict, records: list[dict]) -> dict:
-    inst, series = trade["identity"]["instrument"], trade["identity"]["series"]
-    start, end = series["start"], series["end"]
-    gaps = []
+def _contract_gaps(inst: dict, start: int, end: int) -> list[str]:
     try:
         check_swap(inst)
         require(
@@ -88,7 +85,14 @@ def _market(store: EvidenceStore, trade: dict, records: list[dict]) -> dict:
             "合约规则无效",
         )
     except (KeyError, InvalidOperation, Invalid):
-        gaps.append(f"合约规则缺失或无效 · {start}–{end}")
+        return [f"合约规则缺失或无效 · {start}–{end}"]
+    return []
+
+
+def _market(store: EvidenceStore, trade: dict, records: list[dict]) -> dict:
+    inst, series = trade["identity"]["instrument"], trade["identity"]["series"]
+    start, end = series["start"], series["end"]
+    gaps = _contract_gaps(inst, start, end)
     matches = {"trade": trade}
     for record in sorted(records, key=lambda r: r["published_at"]):
         if record["identity"]["instrument"] == inst and (name := _purpose(record, start, end)):

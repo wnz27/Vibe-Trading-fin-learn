@@ -73,6 +73,60 @@ def inventory(store: EvidenceStore, project: str) -> list[dict]:
     return choices
 
 
+def _changes(prior: dict, question: str, parameters: dict, markets: list[dict]) -> list[str]:
+    changes = []
+    for k, value in parameters.items():
+        if prior["parameters"].get(k) != value:
+            changes.append(f"{k} · {prior['parameters'].get(k)} → {value}")
+    if prior["question"] != question:
+        changes.append(f"{prior['question']} → {question}")
+    if prior["markets"] != markets:
+        previous = {i["snapshot_id"] for m in prior["markets"] for i in m["inputs"]}
+        current = {i["snapshot_id"] for m in markets for i in m["inputs"]}
+        changes += ["− " + k for k in sorted(previous - current)] + ["+ " + k for k in sorted(current - previous)]
+    return changes
+
+
+def _whole_days(market: dict) -> bool:
+    start, end = market["start"], market["end"]
+    day = 86_400_000
+    return not start % day and not end % day and end - start <= 245 * day
+
+
+def _windows(markets: list[dict], source: dict, changes: list[str], errors: list[str]) -> None:
+    if source.get("origin") and source["origin"] != source["snapshot_id"]:
+        changes.append(f"原复盘 {source['origin']} → 所选证据 {source['snapshot_id']}")
+    if len({(m["start"], m["end"]) for m in markets}) > 1:
+        errors.append("两份合约须选择同一个开发区间")
+    for m in markets:
+        if not _whole_days(m):
+            errors.append("开发区间需为 UTC 整日且不超过 245 天")
+        if source and (source.get("start"), source.get("end")) != (m["start"], m["end"]):
+            changes.append(f"{m['instrument']} 开发区间采用整份快照 {m['start']}–{m['end']}，与提问窗口不同")
+
+
+def _environment(markets: list[dict], errors: list[str]) -> dict:
+    from .execution import versions
+
+    frozen = {}
+    if not any(not m["gaps"] for m in markets):
+        errors.append("无完整的五类冻结输入")
+    if len(markets) != 2:
+        errors.append("请选择 BTC、ETH 两份合约")
+    else:
+        try:
+            frozen = versions()
+        except Invalid as exc:
+            errors.append(str(exc))
+    return frozen
+
+
+def _snapshots(prior: dict | None, source: dict) -> list[str] | None:
+    if not prior:
+        return [source["snapshot_id"]] if source.get("snapshot_id") else None
+    return [i["snapshot_id"] for m in prior["markets"] for i in m["inputs"] if i["purpose"] == "trade"]
+
+
 def proposal(
     store: EvidenceStore,
     project: str,
@@ -86,7 +140,6 @@ def proposal(
 ) -> dict:
     """Recalculate the proposal, never carrying approval into an edit."""
     from .v2_template import DEFAULTS, RULES, validate
-    from .execution import versions
 
     question = public_text(question)
     parameters = DEFAULTS if parameters is None else parameters
@@ -94,45 +147,17 @@ def proposal(
         validate(parameters)
     except ValueError as exc:
         raise Invalid(str(exc)) from None
-    changes = []
     if prior:
         source = prior["source"]
         reason = public_text(reason)
-        if snapshots is None:
-            snapshots = [i["snapshot_id"] for m in prior["markets"] for i in m["inputs"] if i["purpose"] == "trade"]
-        for k, value in parameters.items():
-            if prior["parameters"].get(k) != value:
-                changes.append(f"{k} · {prior['parameters'].get(k)} → {value}")
-        if prior["question"] != question:
-            changes.append(f"{prior['question']} → {question}")
     errors = issues(question)
     source = inputs.source_view(store, project, source)
-    if snapshots is None and source.get("snapshot_id"):
-        snapshots = [source["snapshot_id"]]
+    if snapshots is None:
+        snapshots = _snapshots(prior, source)
     markets = inputs.select(store, project, inventory(store, project), snapshots)
-    if prior and prior["markets"] != markets:
-        previous = {i["snapshot_id"] for m in prior["markets"] for i in m["inputs"]}
-        current = {i["snapshot_id"] for m in markets for i in m["inputs"]}
-        changes += ["− " + k for k in sorted(previous - current)] + ["+ " + k for k in sorted(current - previous)]
-    if source.get("origin") and source["origin"] != source["snapshot_id"]:
-        changes.append(f"原复盘 {source['origin']} → 所选证据 {source['snapshot_id']}")
-    if len({(m["start"], m["end"]) for m in markets}) > 1:
-        errors.append("两份合约须选择同一个开发区间")
-    for m in markets:
-        if m["start"] % 86_400_000 or m["end"] % 86_400_000 or m["end"] - m["start"] > 245 * 86_400_000:
-            errors.append("开发区间需为 UTC 整日且不超过 245 天")
-        if source and (source.get("start"), source.get("end")) != (m["start"], m["end"]):
-            changes.append(f"{m['instrument']} 开发区间采用整份快照 {m['start']}–{m['end']}，与提问窗口不同")
-    frozen = {}
-    if not any(not m["gaps"] for m in markets):
-        errors.append("无完整的五类冻结输入")
-    if len(markets) != 2:
-        errors.append("请选择 BTC、ETH 两份合约")
-    else:
-        try:
-            frozen = versions()
-        except Invalid as exc:
-            errors.append(str(exc))
+    changes = _changes(prior, question, parameters, markets) if prior else []
+    _windows(markets, source, changes, errors)
+    frozen = _environment(markets, errors)
     if prior and prior["versions"] != frozen:
         changes.append("执行环境或策略版本变更")
     return dict(

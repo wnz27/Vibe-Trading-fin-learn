@@ -58,18 +58,25 @@ def _citation(note: NoteRevision, line: int, text: str) -> dict:
     )
 
 
-def local_selection(question: str, candidates: list[str]) -> list[int]:
-    """Select indexes only. Unavailable models leave every citation unchanged."""
+def _local_model():
     from src.providers.settings import current_settings, resolve_config
 
-    if PRIVATE.search(question) or find_sensitive(question):
-        return []
     env = current_settings()
     if env.get("LANGCHAIN_PROVIDER", "").strip().lower() != "ollama":
-        return []
+        return None
     config = resolve_config(environment=env)
     endpoint = re.fullmatch(r"http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?/v1", config.base_url)
     if not endpoint or not config.model or "cloud" in config.model.lower():
+        return None
+    return config
+
+
+def local_selection(question: str, candidates: list[str]) -> list[int]:
+    """Select indexes only. Unavailable models leave every citation unchanged."""
+    if PRIVATE.search(question) or find_sensitive(question):
+        return []
+    config = _local_model()
+    if not config:
         return []
     base = config.base_url.removesuffix("/v1").replace("localhost", "127.0.0.1")
     with httpx.Client(base_url=base, trust_env=False, follow_redirects=False, timeout=10) as client:
@@ -120,7 +127,7 @@ def _news(store: EvidenceStore, data: dict, end: int, sides: dict, unknown: list
         editions[key, row["published_at"]] = (line, counts[key])
     if news["coverage"] != "complete":
         unknown.append(
-            f'{instrument} · {news["source"]} · {news["coverage"]} · {_time(news["start"])}–{_time(news["end"])}'
+            f"{instrument} · {news['source']} · {news['coverage']} · {_time(news['start'])}–{_time(news['end'])}"
         )
     for row in news["records"]:
         i, version = editions[row["id"], row["published_at"]]
@@ -148,10 +155,7 @@ def _news(store: EvidenceStore, data: dict, end: int, sides: dict, unknown: list
                 )
 
 
-def _prior(store: EvidenceStore, project: str, data: dict, selected: dict, sides: dict) -> None:
-    links = data["links"]
-    if links.get("original_run_id"):
-        return
+def _report_note(project: str, links: dict) -> NoteRevision:
     note = get_store().get_revision(links["report_revision"])
     if (
         not note
@@ -160,38 +164,49 @@ def _prior(store: EvidenceStore, project: str, data: dict, selected: dict, sides
         or note.run_id != links["run_id"]
     ):
         raise ValueError("实验报告依据无法核对")
+    return note
+
+
+def _prior(store: EvidenceStore, project: str, data: dict, selected: dict, sides: dict) -> None:
+    links = data["links"]
+    if links.get("original_run_id"):
+        return
+    note = _report_note(project, links)
     (result,) = store.records(data)
     lines = note.content.splitlines()
     for base, comparison in result["comparisons"].items():
         instrument = comparison["instrument"]
         if instrument not in selected or not comparison["included"]:
             continue
-        for field in ("fee_per_10000", "completion"):
-            delta = comparison["paired"]["delta"][field]
-            if delta is None or (field == "completion" and Decimal(delta) >= 0):
-                continue
-            side = "support" if field == "fee_per_10000" and Decimal(delta) < 0 else "against"
-            line = links["metric_lines"][base][field]
-            if not 1 <= line <= len(lines):
-                raise ValueError("报告引用行丢失")
-            item = _citation(note, line, f"{base} · 同信号 A / B / A−B {lines[line-1]}")
-            sides[side].append(
-                dict(
-                    item,
-                    source="experiment",
-                    instrument=instrument,
-                    snapshot_id=data["id"],
-                    run_id=links["run_id"],
-                    field=field,
-                )
+        _paired_metrics(note, lines, data, base, comparison, sides)
+
+
+def _paired_metrics(note: NoteRevision, lines: list[str], data: dict, base: str, comparison: dict, sides: dict) -> None:
+    links = data["links"]
+    instrument = comparison["instrument"]
+    for field in ("fee_per_10000", "completion"):
+        delta = comparison["paired"]["delta"][field]
+        if delta is None or (field == "completion" and Decimal(delta) >= 0):
+            continue
+        side = "support" if field == "fee_per_10000" and Decimal(delta) < 0 else "against"
+        line = links["metric_lines"][base][field]
+        if not 1 <= line <= len(lines):
+            raise ValueError("报告引用行丢失")
+        item = _citation(note, line, f"{base} · 同信号 A / B / A−B {lines[line - 1]}")
+        sides[side].append(
+            dict(
+                item,
+                source="experiment",
+                instrument=instrument,
+                snapshot_id=data["id"],
+                run_id=links["run_id"],
+                field=field,
             )
+        )
 
 
-def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) -> dict:
-    """Collect both directions independently of the model's ranking."""
+def _notes(project: str, question: str, sides: dict, unknown: list[str]) -> int:
     projects = get_store()
-    sides: dict[str, list] = {"support": [], "against": []}
-    unknown = list(gaps)
     count = 0
     for latest in projects.list_notes(project):
         for note in projects.revisions(latest.note_id):
@@ -201,20 +216,30 @@ def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) 
                 unknown.append("未核实的模型叙述不作事实依据")
                 continue
             count += 1
-            for i, text in enumerate(note.content.splitlines(), 1):
-                if text.strip() == question:
-                    continue
-                side = _side(text)
-                if side:
-                    sides[side].append(_citation(note, i, text))
-    selected = {m["instrument"]: m["end"] for m in markets}
-    if not selected:
-        selected = {f"{base}-USDT-SWAP.OKX": 0 for base in ("BTC", "ETH")}
+            _note_lines(note, question, sides)
+    return count
+
+
+def _note_lines(note: NoteRevision, question: str, sides: dict) -> None:
+    for i, text in enumerate(note.content.splitlines(), 1):
+        if text.strip() == question:
+            continue
+        side = _side(text)
+        if side:
+            sides[side].append(_citation(note, i, text))
+
+
+def _published(project: str, selected: dict, sides: dict, unknown: list[str]) -> int:
     store = EvidenceStore(*evidence_settings())
     published = 0
     for kind in ("news", "experiment"):
         try:
-            for data in store.find(project, kind=kind):
+            records = store.find(project, kind=kind)
+        except (Unavailable, KeyError, OSError, TypeError, ValueError):
+            unknown.append(f"{kind} 已发布依据缺失或不可用")
+            continue
+        for data in records:
+            try:
                 if kind == "news":
                     instrument = data["identity"]["instrument"]["id"]
                     if instrument not in selected:
@@ -223,12 +248,12 @@ def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) 
                 else:
                     _prior(store, project, data, selected, sides)
                 published += 1
-        except (Unavailable, KeyError, OSError, TypeError, ValueError, StopIteration):
-            unknown.append(f"{kind} 已发布依据缺失或不可用")
-    if not count:
-        unknown.append("无可检索的项目笔记")
-    if (count or published) and not sides["against"]:
-        unknown.append("在已检索材料中未找到反例")
+            except (Unavailable, KeyError, OSError, TypeError, ValueError, StopIteration):
+                unknown.append(f"{kind} 已发布依据缺失或不可用")
+    return published
+
+
+def _rank(question: str, sides: dict) -> list[dict]:
     candidates = sides["support"] + sides["against"]
     try:
         indexes = local_selection(question, [item["text"] for item in candidates]) if candidates else []
@@ -241,9 +266,25 @@ def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) 
         and all(type(i) is int and 0 <= i < len(candidates) for i in indexes)
     ):
         chosen = [candidates[i] for i in dict.fromkeys(indexes)]
+    return chosen
+
+
+def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) -> dict:
+    """Collect both directions independently of the model's ranking."""
+    sides: dict[str, list] = {"support": [], "against": []}
+    unknown = list(gaps)
+    count = _notes(project, question, sides, unknown)
+    selected = {m["instrument"]: m["end"] for m in markets}
+    if not selected:
+        selected = {f"{base}-USDT-SWAP.OKX": 0 for base in ("BTC", "ETH")}
+    published = _published(project, selected, sides, unknown)
+    if not count:
+        unknown.append("无可检索的项目笔记")
+    if (count or published) and not sides["against"]:
+        unknown.append("在已检索材料中未找到反例")
     return dict(
         **sides,
-        selected=chosen,
+        selected=_rank(question, sides),
         scope=f"本项目 {count} 个笔记修订、{published} 份已发布材料，仅供事后研究，不进入历史信号",
         unknown=list(dict.fromkeys(unknown)),
     )
@@ -259,6 +300,6 @@ def explanation(material: dict, comparisons: dict) -> list[str]:
         for base, result in comparisons.items():
             if item.get("instrument", base).split("-")[0] == base:
                 lines.append(
-                    f'{base} · {item["revision_id"]} L{item["line"]} 为研究{label}，同信号配对结果为「{result["verdict"]}」。'
+                    f"{base} · {item['revision_id']} L{item['line']} 为研究{label}，同信号配对结果为「{result['verdict']}」。"
                 )
     return lines
