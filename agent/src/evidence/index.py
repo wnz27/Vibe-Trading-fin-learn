@@ -122,12 +122,30 @@ class Index:
         ).fetchone()
         require(row[0] == seal, "Conflicting snapshot seal")
 
+    def _bound_research(self, project: str, links: dict) -> dict | None:
+        # A grant can survive a crash before its SQL commit. Check the durable source
+        # under the same writer lock as publication and rebuild.
+        bound = None
+        for grant in (self.root / "published" / project).glob("*"):
+            if grant.suffix:
+                continue
+            data = self.manifest(project, grant.name, grant.read_text())
+            if data["links"].get("filed_reference") != links["filed_reference"]:
+                continue
+            require(bound is None and _binding(data["links"]) == _binding(links), "Conflicting research filing")
+            self._verify(data)
+            bound = data
+        return bound
+
     def commit(self, project: str, staging: Path, data: dict) -> str:
         """Rename a complete object before making its receipt discoverable in PostgreSQL."""
         key = data["id"]
         grant = self._grant(project, key)
         dest = self.root / "objects" / key
         with self.transaction(write=True) as db:
+            if data["kind"] == "research" and (bound := self._bound_research(project, data["links"])):
+                self._insert(db, project, bound)
+                return bound["id"]
             dest.parent.mkdir(exist_ok=True)
             if dest.exists():
                 prior = parse_record((dest / "manifest.json").read_bytes())
@@ -165,3 +183,8 @@ class Index:
                     data = self.manifest(project, grant.name, grant.read_text())
                     self._verify(data)
                     self._insert(db, project, data)
+
+
+def _binding(links: dict) -> tuple:
+    market, *events = (entry["snapshot_id"] for entry in links["inputs"])
+    return market, set(events), links["cutoff"]

@@ -115,6 +115,24 @@ class EvidenceStore(Index):
         links = validate_run(self, project, summary, run)
         return self._publish(project, "run", {}, {}, [run], links=links)
 
+    def research_ranges(self, data: dict, cutoff: int) -> list[dict]:
+        """Actual intervals supported by sealed observations at the filing's decision time."""
+        scope = data["identity"]["series"]
+        if scope.get("coverage") in ("unavailable", "unknown"):
+            return []
+        if data["kind"] != "catalog":
+            return _event_ranges(scope, cutoff)
+        raw = catalog.verify_files(self.root / "objects" / data["id"], data["metadata"])
+        ranges: list[dict] = []
+        for bar in json.loads(raw):
+            if bar["available_at"] > cutoff:
+                continue
+            if ranges and ranges[-1]["end"] == bar["time"]:
+                ranges[-1]["end"] = bar["close_time"]
+            else:
+                ranges.append(dict(start=bar["time"], end=bar["close_time"]))
+        return ranges
+
     def register_research(self, project: str, filed_reference: str, market: str, events: list[str], cutoff: int) -> str:
         """Pin the evidence used by a verified independent research revision."""
         from src.projects.shared import get_store
@@ -124,18 +142,21 @@ class EvidenceStore(Index):
             note.project_id == project and not note.is_nautilus_review and type(cutoff) is int,
             "Invalid research filing",
         )
-        primary = self.get(project, market)["identity"]
+        primary = self.get(project, market)
         require(primary["kind"] == "catalog", "Missing market snapshot")
-        inputs = []
-        for key in (market, *events):
-            obj = self.get(project, key)["identity"]
+        sources = [primary]
+        for key in sorted(set(events)):
+            data = self.get(project, key)
             require(
-                obj["instrument"] == primary["instrument"] and (key == market or obj["kind"] in disclosures.KINDS),
+                data["kind"] in disclosures.KINDS and data["identity"]["instrument"] == primary["identity"]["instrument"],
                 "Wrong research instrument",
             )
-            inputs.append(
-                dict(snapshot_id=key, purpose="research", start=obj["series"]["start"], end=obj["series"]["end"])
-            )
+            self.records(data)
+            sources.append(data)
+        inputs = [
+            dict(snapshot_id=data["id"], purpose="research", ranges=self.research_ranges(data, cutoff))
+            for data in sources
+        ]
         links = dict(filed_reference=filed_reference, cutoff=cutoff, inputs=inputs)
         return self._publish(project, "research", {}, {}, [links], links=links)
 
@@ -242,3 +263,11 @@ def _changes(old: list[dict], rows: list[dict], series: dict) -> dict:
     last = max(changes)
     end = before[last]["close_time"] if last in before else min(last + period, series["end"])
     return dict(start=min(changes), end=end, fields=sorted(set().union(*changes.values())))
+
+
+def _event_ranges(scope: dict, cutoff: int) -> list[dict]:
+    if scope["coverage"] == "partial" and "actual_start" not in scope:
+        return []
+    start = scope.get("actual_start", scope["start"])
+    end = min(scope.get("actual_end", scope["end"]), cutoff)
+    return [dict(start=start, end=end)] if start < end else []

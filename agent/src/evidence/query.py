@@ -36,21 +36,32 @@ def _filings(project: str, links: dict) -> list[str]:
     return matches
 
 
+def _intervals(store: EvidenceStore, data: dict, links: dict, entry: dict) -> list[dict]:
+    if entry["purpose"] != "research":
+        return [entry]
+    ranges = entry.get("ranges")
+    if ranges is None:
+        # Original receipts used the entire source window, including gaps.
+        ranges = store.research_ranges(data, links["cutoff"])
+    return [dict(snapshot_id=data["id"], purpose="research", **span) for span in ranges]
+
+
 def references(store: EvidenceStore, project: str, key: str, start: int, end: int) -> list[dict]:
     """Resolve exact current-project revisions, never deriving a report from its date."""
-    store.get(project, key)
+    data = store.get(project, key)
     result = []
     for receipt in store.find(project, link={"inputs": [{"snapshot_id": key}]}):
         links = receipt["links"]
-        for entry in links["inputs"]:
-            if entry["snapshot_id"] != key or entry["start"] >= end or entry["end"] <= start:
-                continue
-            extra = {}
-            if receipt["kind"] == "run":
-                (run,) = store.records(receipt)
-                extra = {k: run[k] for k in ("run_id", "path_id", "strategy_version", "freeze_id")}
-            for ref in _filings(project, links) or ([""] if extra else []):
-                result.append(dict(entry, filed_reference=ref, cutoff=links["cutoff"], **extra))
+        entry = next(i for i in links["inputs"] if i["snapshot_id"] == key)
+        spans = [s for s in _intervals(store, data, links, entry) if s["start"] < end and start < s["end"]]
+        if not spans:
+            continue
+        extra = {}
+        if receipt["kind"] == "run":
+            (run,) = store.records(receipt)
+            extra = {k: run[k] for k in ("run_id", "path_id", "strategy_version", "freeze_id")}
+        for ref in _filings(project, links) or ([""] if extra else []):
+            result.extend(dict(span, filed_reference=ref, cutoff=links["cutoff"], **extra) for span in spans)
     return result
 
 

@@ -145,3 +145,94 @@ def test_unavailable_swap_and_incompatible_stock_keep_the_original_selection_int
     restored = api.get(endpoint, params=dict(filed_reference=ref)).json()
     assert restored["snapshot_id"] == origin and restored["engine"][0]["volume"] == "0.0500"
     assert restored["engine"][0]["close"] == "100.0"
+
+
+@pytest.fixture
+def research(projects):
+    from src.config.evidence import evidence_settings
+    from src.evidence.store import EvidenceStore
+    from src.nautilus_daily.okx import DEFAULT
+
+    if not (os.getenv("VIBE_EVIDENCE_DSN") and os.getenv("VIBE_EVIDENCE_V2_PYTHON")):
+        pytest.skip("requires PostgreSQL and v2")
+    pytest.importorskip("psycopg")
+    archive, api = projects
+    store = EvidenceStore(*evidence_settings())
+    pid = archive.create_project("Research").project_id
+    ref = _file(archive, pid, session_id=pid)
+    start = 1767398340000
+    series = dict(start=start, end=start + 240000, interval="1m", price_type="trade", adjustment="na", source="OKX")
+    rows = [
+        dict(time=start + n * 60000, open="101", high="102", low="99", close="100", raw_volume="5", confirmed=True)
+        for n in (0, 2, 3)
+    ]
+    key = store.publish_market(pid, DEFAULT, series, rows)
+    return store, api, pid, ref, start, key
+
+
+def test_reverse_lookup_excludes_interior_gap_and_beyond_decision_cutoff(research):
+    from src.nautilus_daily.okx import DEFAULT
+
+    store, api, pid, ref, t, market = research
+    scope = dict(start=t, end=t + 240000, coverage="partial", actual_start=t + 1, actual_end=t + 120000, source="wire")
+    news = store.publish_events(pid, DEFAULT, scope, "news", [])
+    store.register_research(pid, ref, market, [news], t + 180000)
+
+    def ranges(key, start=t, end=t + 240000):
+        url = f"/api/projects/{pid}/evidence/{key}/references"
+        results = api.get(url, params=dict(start=start, end=end)).json()["references"]
+        return [(r["start"] - t, r["end"] - t) for r in results if r["filed_reference"] == ref]
+
+    assert ranges(market, t + 60000, t + 120000) == []
+    assert ranges(market, t + 180000) == []
+    assert ranges(market) == [(0, 60000), (120000, 180000)]
+    assert ranges(news) == [(1, 120000)]
+
+
+def test_concurrent_research_bindings_cannot_orphan_original_filing(research):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store, api, pid, ref, t, key = research
+
+    def bind(cutoff):
+        try:
+            return store.register_research(pid, ref, key, [], cutoff)
+        except ValueError as exc:
+            assert "Conflicting research" in str(exc)
+            return None
+
+    cutoffs = [t + 60000, t + 180000]
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(bind, cutoffs))
+    assert results.count(None) == 1
+    index = 1 - results.index(None)
+    assert bind(cutoffs[index]) == results[index]
+    store.rebuild()
+    view = api.get(f"/api/projects/{pid}/evidence", params=dict(filed_reference=ref)).json()
+    assert view["status"] == "linked" and view["cutoff"] == cutoffs[index]
+
+
+def test_original_research_receipt_remains_idempotent_after_interrupted_indexing(research, monkeypatch):
+    store, api, pid, ref, t, market = research
+    old = dict(
+        filed_reference=ref,
+        cutoff=t + 60000,
+        inputs=[dict(snapshot_id=market, purpose="research", start=t, end=t + 240000)],
+    )
+
+    def interrupted(*args):
+        raise OSError("interrupted")
+
+    # Recreate the original on-disk format and a failure between grant and SQL commit.
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_insert", interrupted)
+        with pytest.raises(OSError):
+            store._publish(pid, "research", {}, {}, [old], links=old)
+    with pytest.raises(ValueError, match="Conflicting research"):
+        store.register_research(pid, ref, market, [], t + 240000)
+    key = store.register_research(pid, ref, market, [], t + 60000)
+    assert store.get(pid, key)["links"] == old
+    store.rebuild()
+    url = f"/api/projects/{pid}/evidence/{market}/references"
+    (span,) = api.get(url).json()["references"]
+    assert (span["start"], span["end"]) == (t, t + 60000)
