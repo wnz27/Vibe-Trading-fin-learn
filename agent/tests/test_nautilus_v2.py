@@ -40,8 +40,14 @@ def test_continuous_v2_daily_publication(tmp_path, monkeypatch):
 
     monkeypatch.setattr(okx, "fetch", feed)
     series = "test-okx"
-    from src.nautilus_daily import upstream
+    from src.nautilus_daily import okx_books, upstream
 
+    def unpublished(day, **kw):
+        from urllib.error import HTTPError
+
+        raise HTTPError("archive", 404, "pending", {}, None)
+
+    monkeypatch.setattr(okx_books, "history", unpublished)
     monkeypatch.setattr(okx, "quote", lambda hour: [hour + 2, "50000", "50001", "OKX"])
     capture(registry / ".test-okx-okx", start(first + timedelta(days=1)))
     with monkeypatch.context() as interrupted:
@@ -68,3 +74,32 @@ def test_continuous_v2_daily_publication(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="历史行情"):
         process(root, registry, series, proof, first, third)
     assert not attempt_path(registry, series, third).exists()
+
+
+def test_missing_midnight_quote_waits_only_for_unfiltered_signal(tmp_path, monkeypatch):
+    from src.nautilus_daily import okx_books, okx_daily
+    from src.nautilus_daily.contract import Invalid
+
+    day = date(2026, 1, 1)
+    begin = int(start(day).timestamp() * 1000)
+    end = begin + okx.DAY
+    warmup = [
+        [begin - i * okx.HOUR, "100", "101", "99", "100", "60"]
+        for i in reversed(range(24 * 21))
+    ]
+    bars = [[begin + (i + 1) * 60000, "100", "101", "99", "100", "1"] for i in range(1440)]
+    for i, prices in enumerate([
+        ["100", "111", "99", "110", "20"], ["110", "111", "109", "110", "1"],
+        ["110", "113", "110", "112", "1"],
+    ]):
+        for bar in bars[1260 + 60 * i:1320 + 60 * i]:
+            bar[1:] = prices
+    rates = [[begin + i * 8 * okx.HOUR, "0"] for i in range(4)]
+    monkeypatch.setattr(okx, "snapshot", lambda *args: dict(warmup=warmup, trades=bars, funding=rates))
+    monkeypatch.setattr(okx_books, "history", lambda d, **kw: {str(begin): [begin + 1, "99", "100", "OKX"]})
+    with pytest.raises(Invalid, match=str(end)):
+        okx_daily._prepare(tmp_path, day, day)
+    assert not (tmp_path / "market" / f"{day}.json").exists()
+    rates[2][1] = "0.0003"
+    okx_daily._prepare(tmp_path, day, day)
+    assert (tmp_path / "market" / f"{day}.json").is_file()

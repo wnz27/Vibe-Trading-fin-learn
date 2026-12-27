@@ -3,10 +3,12 @@
 import argparse
 import sys
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
+from urllib.error import HTTPError
 
-from . import exporter, okx, upstream
-from .contract import DAY, identifier, parse_record, read_binding, require, start
+from . import exporter, okx, okx_books, upstream
+from .contract import DAY, Record, identifier, parse_record, read_binding, require, start
 from .exporter import _commit, _registered, attempt_path, receipt_dir, require_private_inputs
 
 
@@ -24,17 +26,83 @@ def capture(state: Path, now: datetime) -> None:
         _commit(path, {"quote": okx.quote(hour)})
 
 
-def _prepare(state: Path, day: date, first: date) -> None:
-    path = state / "market" / f"{day}.json"
+def _archive(state: Path, day: date, opening: bool) -> Record:
+    path = state / "quotes" / f"{day}.json"
     if path.exists():
-        return
-    data = okx.snapshot(day, first)
+        return parse_record(path.read_bytes())
+    try:
+        quotes = okx_books.history(day, opening=opening)
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return {}  # The exchange has not published this day yet. Never cache a miss.
+    require(quotes, "历史盘口归档无有效快照")
+    if not opening:
+        _commit(path, quotes)
+    return quotes
+
+
+def _signals(signals, feed: Record) -> list[int]:
+    from .okx_replay import HOUR, MS, _candle, _hour_groups, aggregate
+
+    warmup = {bar.ts: bar for bar in map(_candle, feed["warmup"])}
+    hours = [*warmup.values(), *aggregate(map(_candle, feed["trades"]), HOUR)]
+    daily = {bar.ts: bar for bar in _hour_groups(hours, 24)}
+    four = {bar.ts: bar for bar in _hour_groups(hours, 4)}
+    rates = {stamp * MS: Decimal(rate) for stamp, rate in feed["funding"]}
+    decisions = []
+    for bar in hours:
+        if bar.ts in rates:
+            signals.observe_rate(rates[bar.ts], bar.ts + MS)
+        if bar.ts in daily:
+            signals.daily(daily[bar.ts])
+        if bar.ts in four:
+            signals.four_hour(four[bar.ts])
+        events = signals.hour(bar, active=bar.ts not in warmup)
+        if any(e["kind"] == "signal" for e in events):
+            decisions.append(bar.ts // MS)
+    return decisions
+
+
+def _decisions(state: Path, first: date, day: date, data: Record) -> list[int]:
+    """Use the pinned strategy to preflight missing BBOs before spending the engine attempt."""
+    from examples.backtest.perp_tranche.signals import Settings, Signals
+
+    signals = Signals(okx.TICK, Settings())
+    current = first
+    while current < day:
+        feed = parse_record((state / "market" / f"{current}.json").read_bytes())
+        _signals(signals, feed)
+        current += DAY
+    return _signals(signals, data)
+
+
+def _quotes(state: Path, day: date) -> Record:
     begin = int(start(day).timestamp()) * 1000
     quotes = {}
+    archives = {}
     for hour in range(begin + okx.HOUR, begin + okx.DAY + 1, okx.HOUR):
         book = state / "quotes" / f"{hour}.json"
         if book.exists():
             quotes[str(hour)] = parse_record(book.read_bytes())["quote"]
+            continue
+        source = day if hour < begin + okx.DAY else day + DAY
+        if source not in archives:
+            archives[source] = _archive(state, source, source != day)
+        if str(hour) in archives[source]:
+            quotes[str(hour)] = archives[source][str(hour)]
+    return quotes
+
+
+def _prepare(state: Path, day: date, first: date) -> None:
+    path = state / "market" / f"{day}.json"
+    if path.exists():
+        return
+    quotes = _quotes(state, day)
+    data = okx.snapshot(day, first)
+    if len(quotes) < 24:
+        for decision in _decisions(state, first, day, data):
+            require(str(decision) in quotes, f"入场盘口尚未发布 {decision}")
     _commit(path, dict(data, quotes=quotes))
 
 
