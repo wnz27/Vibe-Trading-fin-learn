@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterator
@@ -491,13 +492,34 @@ def _registered(root: Path, binding: Record, day: date, registry: Path, run_id: 
         candidates = [path for path in candidates if path.stem == selected]
     require(candidates, "未收到成功结束登记")
     require(len(candidates) == 1, "存在多个候选运行")
-    receipt = _read_receipt(root, candidates[0])
+    return _verified_registration(root, binding, day, candidates[0])
+
+
+def registered_revision(root: Path, binding: Record, day: date, registry: Path, run_id: str) -> Path:
+    """Resolve an exact published run across the initial and retained OKX repair chains."""
+    series = identifier(binding["series_id"])
+    active_registry(root, registry, series)
+    directory = registry / series
+    chains = [directory, *(p / series for p in directory.iterdir() if re.fullmatch(r"[0-9a-f]{64}", p.name))]
+    runs = set()
+    for chain in chains:
+        path = chain / day.isoformat() / f"{identifier(run_id)}.json"
+        require(not any(p.is_symlink() for p in (chain.parent, chain, path.parent, path)), "更正登记目录无效")
+        if path.is_file():
+            # Repairs copy unaffected prefix receipts, so the same sealed run may occur twice.
+            runs.add(_verified_registration(root, binding, day, path))
+    require(runs, "未收到成功结束登记")
+    require(len(runs) == 1, "存在多个候选运行")
+    return runs.pop()
+
+
+def _verified_registration(root: Path, binding: Record, day: date, path: Path) -> Path:
+    receipt = _read_receipt(root, path)
     run = Path(receipt["run"])
     validation = Path(receipt["validation"])
     require_private_inputs(root, run, validation)
     require(
-        run.name == candidates[0].stem
-        and receipt == _seal(run, binding, day, validation),
+        run.name == path.stem and receipt == _seal(run, binding, day, validation),
         "来源与结束登记不一致",
     )
     return run

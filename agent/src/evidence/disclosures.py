@@ -3,7 +3,7 @@
 import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
 from src.memory.store import find_sensitive
@@ -26,10 +26,20 @@ def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
     require(
         kind in KINDS
         and scope["coverage"] in ("complete", "partial", "unavailable", "unknown")
+        and type(scope["start"]) is type(scope["end"]) is int
         and scope["start"] < scope["end"]
         and scope["source"],
         "Invalid event source or coverage",
     )
+    if "actual_start" in scope or "actual_end" in scope:
+        start, end = scope.get("actual_start"), scope.get("actual_end")
+        require(
+            type(start) is type(end) is int
+            and scope["start"] <= start < end <= scope["end"]
+            and scope["coverage"] != "unavailable"
+            and (scope["coverage"] != "complete" or (start, end) == (scope["start"], scope["end"])),
+            "Contradictory disclosure coverage",
+        )
     require(scope["coverage"] != "unavailable" or not rows, "Unavailable source returned records")
     editions: dict[tuple, dict] = {}
     for original in rows:
@@ -51,14 +61,25 @@ def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
         )
         for value in row.values():
             if isinstance(value, str):
-                require(not find_sensitive(value), "Sensitive disclosure")
+                require(
+                    not find_sensitive(value) and not re.search(r"(?:^|\s)(?:/|[A-Za-z]:\\)", value),
+                    "Sensitive disclosure",
+                )
         require(
             all(type(row[k]) is int for k in ("collected_at", "occurred_at") if k in row), "Invalid observation time"
         )
         if "url" in row:
             url = urlsplit(row["url"])
             require(
-                url.scheme == "https" and url.hostname and not url.username and not url.password, "Invalid evidence URL"
+                url.scheme == "https"
+                and url.hostname
+                and not url.username
+                and not url.password
+                and not any(
+                    re.search(r"token|secret|signature|password|api[_-]?key", key, re.I)
+                    for key, _ in parse_qsl(url.query)
+                ),
+                "Invalid evidence URL",
             )
         if kind == "news":
             require(row.get("title") and row.get("url"), "Missing news source")
@@ -84,6 +105,28 @@ def prepare(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
 
 def _identity(kind: str, row: dict) -> tuple:
     return (row["id"],) if kind == "news" else tuple(row[k] for k in FACT)
+
+
+def changes(kind: str, scope: dict, prior: list[dict], rows: list[dict]) -> dict:
+    """Report the public fields and availability interval affected by a disclosure revision."""
+    fields = ("title", "summary", "url") if kind == "news" else ("value", "url")
+    old = {_identity(kind, row): row for row in prior}
+    changed: set[str] = set()
+    start = scope["end"]
+
+    def editions(records: list[dict]) -> dict:
+        return {tuple(sorted((k, v) for k, v in r.items() if k != "collected_at")): r for r in records}
+
+    before, after = editions(prior), editions(rows)
+    for key in after.keys() - before.keys():
+        row = after[key]
+        previous = old.get(_identity(kind, row), {})
+        changed.update(k for k in fields if row.get(k) != previous.get(k))
+        start = min(start, row["available_at"] if row["available_at"] is not None else scope["start"])
+    if start >= scope["end"] or before.keys() - after.keys():
+        start = scope["start"]
+        changed.add("coverage")
+    return dict(start=max(scope["start"], start), end=scope["end"], fields=sorted(changed or {"availability"}))
 
 
 def visible(data: dict, rows: list[dict], cutoff: int) -> dict:

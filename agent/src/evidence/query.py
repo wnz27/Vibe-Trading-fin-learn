@@ -81,7 +81,7 @@ def _run(store: EvidenceStore, project: str, receipt: dict, view: dict) -> dict:
                 not row.items() <= delivered.items() for row, delivered in zip(original, view["engine"])
             ):
                 view["engine_error"] = "v2 replay differs from the original input receipt"
-            view["engine"] = original
+                view["original_engine"] = original
     run["fills"] = [f for f in run["fills"] if start < f["time"] <= min(end, cutoff)]
     run["positions"] = [p for p in run["positions"] if start <= p["time"] <= min(end, cutoff)]
     return dict(run, **{k: links[k] for k in ("series_id", "study_date", "revision")})

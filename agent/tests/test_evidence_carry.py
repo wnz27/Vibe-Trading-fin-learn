@@ -4,14 +4,17 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from src.nautilus_daily import okx, okx_books, okx_daily
-from src.nautilus_daily.contract import DAY, read_binding, read_day
+from src.nautilus_daily.contract import DAY, Record, read_binding, read_day
+
 if __name__ == "__main__":
     # The independent v2 suite owns the "tests" package during upstream validation.
     import evidence_daily_sample as sample
@@ -22,7 +25,7 @@ MIDNIGHT = sample.BEGIN + okx.DAY
 SECOND = sample.FIRST + DAY
 
 
-def _overnight(endpoint, **params):
+def _overnight(endpoint: str, **params: Any) -> list:
     rows = sample._feed(endpoint, **params)
     if params.get("bar") == "1m":
         for row in rows:
@@ -38,7 +41,7 @@ def _produce(directory: Path, repair: bool, validation: Path) -> None:
     """Run through the original P1 CLI with only the external OKX observations simulated."""
     from examples.backtest.perp_tranche.__main__ import verify
 
-    def books(day, **kwargs):
+    def books(day: date, **kwargs: Any) -> dict:
         rows = sample._books(day, **kwargs)
         if day == sample.FIRST and not repair:
             rows.pop(str(sample.BEGIN + okx.HOUR))
@@ -74,7 +77,7 @@ def _produce(directory: Path, repair: bool, validation: Path) -> None:
         okx_daily.main()
 
 
-def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
+def test_overnight_position_survives_book_only_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from src.config.evidence import evidence_settings, v2_paths
     from src.evidence.daily import publish_run
     from src.evidence.query import references
@@ -92,7 +95,7 @@ def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
     public = tmp_path / "public"
     proof = os.getenv("VIBE_EVIDENCE_TEST_VALIDATION") or str(tmp_path / "validation/validation.json")
 
-    def run(stage):
+    def produce(stage: str) -> None:
         env = dict(
             PATH=os.environ["PATH"],
             PYTHONDONTWRITEBYTECODE="1",
@@ -102,10 +105,20 @@ def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
             ),
         )
         subprocess.run([python, "-B", __file__, str(tmp_path), stage, proof], env=env, check=True)
-        receipt = publish_run(store, project, public, tmp_path / "private", sample.SERIES, SECOND)
+
+    def publish(revision: int | None = None) -> Record:
+        receipt = publish_run(store, project, public, tmp_path / "private", sample.SERIES, SECOND, revision=revision)
         return store.records(store.get(project, receipt))[0]
 
-    original = run("first")
+    # Both summaries predate evidence publication. The active chain now points at revision 2.
+    produce("first")
+    binding = read_binding(public, sample.SERIES)
+    prior = read_day(public, binding, SECOND)
+    produce("repair")
+    original = publish(1)
+    assert original["run_id"] == prior["run_id"] and original["freeze_id"] == prior["freeze_id"]
+    with pytest.raises(ValueError, match="修订"):
+        publish(3)
     carried = dict(time=MIDNIGHT, quantity="1333.4974")
     assert original["positions"][1] == carried
     entries = [f for f in original["fills"] if f["time"] <= MIDNIGHT]
@@ -113,8 +126,8 @@ def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
     assert entries[-1]["after"] == exits[0]["before"] == carried["quantity"]
     assert exits[-1]["after"] == "0"
 
-    revised = run("repair")
-    summary = read_day(public, read_binding(public, sample.SERIES), SECOND)
+    revised = publish()
+    summary = read_day(public, binding, SECOND)
     assert summary["revision"] == 2 and "盘口" in summary["reason"]
     assert original["freeze_id"] != revised["freeze_id"] == summary["freeze_id"]
     assert revised["positions"] == original["positions"] and revised["fills"] == original["fills"]
@@ -136,6 +149,16 @@ def test_overnight_position_survives_book_only_repair(tmp_path, monkeypatch):
             run_details(store, project, **dict(identity, freeze_id="0" * 64))
         with pytest.raises(ValueError):
             run_details(store, project, **identity, sequence=99999)
+
+    raw = tmp_path / "private" / f".{sample.SERIES}-okx" / "market" / f"{SECOND}.json"
+    raw.write_bytes(raw.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="历史行情已变化"):
+        publish(1)
+
+    # An explicit revision must not bypass validation of a damaged successor.
+    (public / sample.SERIES / str(SECOND) / "2.json").write_bytes(b"{}")
+    with pytest.raises(ValueError, match="摘要字段"):
+        read_day(public, binding, SECOND, revision=1)
 
 
 if __name__ == "__main__":

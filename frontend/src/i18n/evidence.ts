@@ -18,6 +18,8 @@ export const evidence = {
   closed: "Market closed", halt: "Trading halt", break: "Session break",
   book: "Best bid / ask", funding: "Funding rate", count: "Received / expected",
   input: "Frozen input", inputRange: "Read snapshot range",
+  actual: "Actual coverage", receipt: "Original input", locate: "Locate candle",
+  draft: "Draft research for this instrument (no automatic send)", ledger: "Daily ledger reference (read-only)",
 };
 const zh: typeof evidence = {
   view: "查看数据依据", unavailable: "数据依据暂不可用", unlinked: "未关联快照",
@@ -37,6 +39,8 @@ const zh: typeof evidence = {
   closed: "休市", halt: "停牌", break: "盘中休息",
   book: "买一 / 卖一", funding: "资金费率", count: "实得 / 预期",
   input: "冻结输入", inputRange: "读取快照覆盖区间",
+  actual: "实际覆盖", receipt: "原运行读数", locate: "定位行情柱",
+  draft: "用此标的起草研究（不自动发送）", ledger: "日账参考（只读）",
 };
 i18n.addResourceBundle("en", "evidence", evidence);
 i18n.addResourceBundle("zh-CN", "evidence", zh);

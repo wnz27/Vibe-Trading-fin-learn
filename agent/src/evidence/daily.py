@@ -1,12 +1,13 @@
 """Read-only evidence bridge from a verified, private P1 run to the project index."""
 
 import hashlib
-import json
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from .catalog import checksum as catalog_checksum
 
 if TYPE_CHECKING:
     from .store import EvidenceStore
@@ -101,15 +102,25 @@ def _verified_inputs(run: Path, frozen: Record, instrument: Record, day: date) -
     return days
 
 
-def publish_run(store: "EvidenceStore", project_id: str, root: Path, registry: Path, series: str, day: date) -> str:
+def publish_run(
+    store: "EvidenceStore",
+    project_id: str,
+    root: Path,
+    registry: Path,
+    series: str,
+    day: date,
+    *,
+    revision: int | None = None,
+) -> str:
     """Publish only after private hashes, original summary and callback receipt all agree."""
     binding = read_binding(root, series)
-    summary = read_day(root, binding, day)
+    summary = read_day(root, binding, day, revision=revision)
     require(
         binding["source_task"] == "okx-perp-v2" and binding["mode"] == "simulation" and summary["status"] == "complete",
         "仅支持已核验的 OKX 模拟日账",
     )
-    run = exporter._registered(root, binding, day, registry, summary["run_id"])
+    lookup = exporter._registered if revision is None else exporter.registered_revision
+    run = lookup(root, binding, day, registry, summary["run_id"])
     with localcontext() as ctx:
         ctx.prec = 96
         expected = exporter._summary(binding, day, run, {"warnings": []})
@@ -125,8 +136,7 @@ def publish_run(store: "EvidenceStore", project_id: str, root: Path, registry: P
     artifact = info["artifacts"].get(f"{folder.name}/received.json")
     require(artifact == hashlib.sha256(raw).hexdigest(), "引擎读入凭据损坏")
     received = parse_record(raw)["bars"]
-    checksum = hashlib.sha256(json.dumps(received, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    require(checksum == frozen["catalog"]["trade"], "冻结行情与引擎实际读入不一致")
+    require(catalog_checksum(received) == frozen["catalog"]["trade"], "冻结行情与引擎实际读入不一致")
     fills, positions = _portfolio(folder, begin, end)
 
     inputs = []
@@ -185,11 +195,12 @@ def main() -> None:
     parser.add_argument("--registry", required=True, type=Path)
     parser.add_argument("--series", required=True)
     parser.add_argument("--date", required=True, type=date.fromisoformat)
+    parser.add_argument("--revision", type=int, help="Exact P1 summary revision (defaults to latest)")
     args = parser.parse_args()
     project = get_store().get_project(args.project)
     require(project and project.status == "active", "项目失效或已归档")
     store = EvidenceStore(*evidence_settings())
-    print(publish_run(store, args.project, args.root, args.registry, args.series, args.date))
+    print(publish_run(store, args.project, args.root, args.registry, args.series, args.date, revision=args.revision))
 
 
 if __name__ == "__main__":

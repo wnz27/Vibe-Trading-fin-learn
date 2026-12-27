@@ -1,5 +1,6 @@
 """Read the exact filing through the authenticated project routes."""
 
+from pathlib import Path
 import os
 
 import pytest
@@ -8,10 +9,13 @@ from fastapi.testclient import TestClient
 
 from src.api.project_routes import register_project_routes
 from src.projects.shared import get_store
+from src.projects.store import ProjectStore
+
+ProjectAPI = tuple[ProjectStore, TestClient]
 
 
 @pytest.fixture
-def projects(tmp_path, monkeypatch):
+def projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectAPI:
     monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path))
     app = FastAPI()
     register_project_routes(app, lambda: None, lambda: None)
@@ -25,7 +29,7 @@ def _file(projects, pid, **fields):
     return note.filed_reference
 
 
-def test_exact_project_and_missing_receipt(projects):
+def test_exact_project_and_missing_receipt(projects: ProjectAPI) -> None:
     store, api = projects
     pid = store.create_project("Test").project_id
     other = store.create_project("Other").project_id
@@ -36,7 +40,7 @@ def test_exact_project_and_missing_receipt(projects):
     assert api.get(f"/api/projects/{pid}/evidence", params={"filed_reference": ref + "0"}).status_code == 404
 
 
-def test_index_outage_cannot_hide_the_original_filing(projects, monkeypatch):
+def test_index_outage_cannot_hide_the_original_filing(projects: ProjectAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     store, api = projects
     pid = store.create_project("Outage").project_id
     ref = _file(store, pid, session_id="offline-report")
@@ -49,7 +53,7 @@ def test_index_outage_cannot_hide_the_original_filing(projects, monkeypatch):
 @pytest.mark.skipif(
     not (os.getenv("VIBE_EVIDENCE_DSN") and os.getenv("VIBE_EVIDENCE_V2_PYTHON")), reason="requires PostgreSQL and v2"
 )
-def test_reverse_lookup_respects_project_revocation_and_correction_window(projects):
+def test_reverse_lookup_respects_project_revocation_and_correction_window(projects: ProjectAPI) -> None:
     from src.config.evidence import evidence_settings
     from src.evidence.store import EvidenceStore
     from src.nautilus_daily.okx import DEFAULT
@@ -96,3 +100,48 @@ def test_reverse_lookup_respects_project_revocation_and_correction_window(projec
         api.get(f"/api/projects/{second}/evidence", params=dict(filed_reference=hidden)).json()["bars"][0]["close"]
         == "100.0"
     )
+
+
+@pytest.mark.skipif(
+    not (os.getenv("VIBE_EVIDENCE_DSN") and os.getenv("VIBE_EVIDENCE_V2_PYTHON")), reason="requires PostgreSQL and v2"
+)
+def test_unavailable_swap_and_incompatible_stock_keep_the_original_selection_intact(projects: ProjectAPI) -> None:
+    from src.config.evidence import evidence_settings
+    from src.evidence.store import EvidenceStore
+    from src.nautilus_daily.okx import DEFAULT, FILTERS, definition
+    from tests.evidence_equity_sample import STOCK
+
+    pytest.importorskip("psycopg")
+    archive, api = projects
+    store = EvidenceStore(*evidence_settings())
+    pid = archive.create_project("Switch").project_id
+    ref = _file(archive, pid, session_id=pid)
+    begin = 1735914600000
+    end = begin + 60000
+    series = dict(start=begin, end=end, interval="1m", price_type="trade", adjustment="na", source="OKX")
+    row = dict(time=begin, open="101", high="102", low="99", close="100", raw_volume="5", confirmed=True)
+    origin = store.publish_market(pid, DEFAULT, series, [row])
+    store.register_research(pid, ref, origin, [], end)
+    another = dict(DEFAULT, id="BTC-USDT-SWAP.OTHER", venue="OTHER")
+    other = store.publish_market(pid, another, dict(series, source="OTHER"), [dict(row, close="101")])
+    mark = store.publish_market(pid, DEFAULT, dict(series, price_type="mark"), [dict(row, raw_volume=None)])
+    swap = definition(dict(FILTERS, instId="ETH-USDT-SWAP", ctValCcy="ETH", ctVal="0.1"))
+    empty = store.publish_market(pid, swap, dict(series, coverage="unavailable"), [])
+    equity = dict(series, source="XNYS", adjustment="none", sessions=[dict(start=begin, end=end, status="open")])
+    stock = store.publish_market(pid, STOCK, equity, [row])
+    endpoint = f"/api/projects/{pid}/evidence"
+    for target, reason in (
+        (empty, "unavailable"),
+        (stock, "incompatible: adjustment"),
+        (mark, "incompatible: price_type"),
+    ):
+        view = api.get(endpoint, params=dict(filed_reference=ref, snapshot_id=target)).json()
+        assert view["snapshot_id"] == target and view["origin"] == origin and view["run"] is None
+        assert not any(view[k] for k in ("bars", "engine", "events", "references"))
+        assert dict(start=begin, end=end, reason=reason) in view["gaps"]
+    separate = api.get(endpoint, params=dict(filed_reference=ref, snapshot_id=other)).json()
+    assert separate["instrument"]["venue"] == "OTHER" and separate["engine"][0]["close"] == "101.0"
+    assert not separate["references"] and not separate["run"]
+    restored = api.get(endpoint, params=dict(filed_reference=ref)).json()
+    assert restored["snapshot_id"] == origin and restored["engine"][0]["volume"] == "0.0500"
+    assert restored["engine"][0]["close"] == "100.0"

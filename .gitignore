@@ -76,6 +76,7 @@ agent/uploads/
 /memory_index.db-shm
 /memory_index.db-wal
 /projects/
+/evidence/
 /cache/
 /data/
 /reports/

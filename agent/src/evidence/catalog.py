@@ -10,7 +10,7 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-_PERIOD = {"1m": 60_000, "1h": 3_600_000, "1d": 86_400_000}
+PERIOD_MS = {"1m": 60_000, "1h": 3_600_000, "1d": 86_400_000}
 _OHLC = ("open", "high", "low", "close")
 _INSTRUMENT = set(
     "id name symbol venue product base quote unit raw_unit multiplier price_step size_step mark_step min_size "
@@ -47,7 +47,8 @@ def _encode(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
-def _digest(value) -> str:
+def checksum(value: list) -> str:
+    """Hash canonical Catalog rows and callback receipts using the same representation."""
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
@@ -121,7 +122,7 @@ def _gap(gaps: list[dict], start: int, end: int, reason: str) -> None:
 
 def _calendar(instrument: dict, series: dict) -> tuple[dict, list[dict]]:
     """Equities carry the exchange's dated sessions, including exceptional closures."""
-    period = _PERIOD[series["interval"]]
+    period = PERIOD_MS[series["interval"]]
     start, end = series["start"], series["end"]
     tz = ZoneInfo(instrument["timezone"])
     if (
@@ -262,9 +263,9 @@ def publish(
         expected=len(grid),
         actual=len(bars),
         duplicates=duplicates,
-        checksum=_digest(bars),
-        identity_checksum=_digest([instrument, series]),
-        details_checksum=_digest(details),
+        checksum=checksum(bars),
+        identity_checksum=checksum([instrument, series]),
+        details_checksum=checksum(details),
         files=_files(path),
     )
 
@@ -279,13 +280,13 @@ def verify_files(path: Path, metadata: dict) -> bytes:
 
 def read(path: Path, instrument: dict, series: dict, metadata: dict, start: int, end: int, cutoff: int) -> dict:
     """Read [start, end) at one decision cutoff; the engine can only receive bars known at close."""
-    if _digest([instrument, series]) != metadata["identity_checksum"]:
+    if checksum([instrument, series]) != metadata["identity_checksum"]:
         raise ValueError("snapshot identity mismatch")
     raw = verify_files(path, metadata)
     visible = {d["time"]: d for d in json.loads(raw) if start <= d["time"] < end and d["available_at"] <= cutoff}
     eligible = [t for t, d in visible.items() if d["available_at"] <= d["close_time"]]
     result = _native(path, instrument, series, replay=eligible)
-    if _digest(result["bars"]) != metadata["checksum"]:
+    if checksum(result["bars"]) != metadata["checksum"]:
         raise ValueError("v2 Catalog values changed")
     result["bars"] = [visible[b["time"]] | b for b in result["bars"] if b["time"] in visible]
     result["engine"] = [visible.get(b["time"], {}) | b for b in result["engine"]]

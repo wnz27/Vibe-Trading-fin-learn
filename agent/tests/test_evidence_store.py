@@ -1,5 +1,6 @@
 """Offline project evidence, using an isolated namespace in a real PostgreSQL database."""
 
+from pathlib import Path
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -33,7 +34,7 @@ STORY = dict(id="wire-1", title="First edition", url="https://example.org/1", pu
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path: Path) -> EvidenceStore:
     dsn = os.getenv("VIBE_EVIDENCE_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
@@ -41,7 +42,7 @@ def store(tmp_path):
     return EvidenceStore(tmp_path, dsn)
 
 
-def test_retry_publish_rebuild_and_revoke_project_scope(store, tmp_path):
+def test_retry_publish_rebuild_and_revoke_project_scope(store: EvidenceStore, tmp_path: Path) -> None:
     def publish(project):
         return store.publish_events(project, STOCK, SCOPE, "news", [STORY])
 
@@ -57,7 +58,7 @@ def test_retry_publish_rebuild_and_revoke_project_scope(store, tmp_path):
 
 
 @pytest.mark.skipif(not os.getenv("VIBE_EVIDENCE_V2_PYTHON"), reason="independent v2")
-def test_correction_has_its_own_as_of_time_and_immutable_predecessor(store):
+def test_correction_has_its_own_as_of_time_and_immutable_predecessor(store: EvidenceStore) -> None:
     from src.nautilus_daily.okx import DEFAULT
 
     series = dict(start=T - 60000, end=T, interval="1m", price_type="trade", adjustment="na", source="OKX")
@@ -70,18 +71,20 @@ def test_correction_has_its_own_as_of_time_and_immutable_predecessor(store):
     assert store.read_market(A, s2, T - 60000, T, T)["bars"] == []
     after = store.read_market(A, s2, T - 60000, T, T + 100)
     assert after["bars"][0]["close"] == "100.1" and not after["engine"]
+    with pytest.raises(ValueError, match="availability"):
+        store.publish_market(A, DEFAULT, series, [dict(row, close="100.1")], previous=s2, reason="Reimport")
     assert after["changes"]["start"] == T - 60000 and "close" in after["changes"]["fields"]
     with pytest.raises(ValueError, match="permission"):
         store.read_market(B, s2, T - 60000, T, T + 100)
 
 
-def test_no_live_or_diagnostic_receipts(store):
+def test_no_live_or_diagnostic_receipts(store: EvidenceStore) -> None:
     for mode in ("live", "diagnostic"):
         with pytest.raises(ValueError, match="simulation"):
             store.register_run(A, dict(mode=mode), {})
 
 
-def test_point_in_time_disclosures_and_news(store):
+def test_point_in_time_disclosures_and_news(store: EvidenceStore) -> None:
     initial = dict(
         id="filing",
         issuer="ABC",
@@ -111,7 +114,7 @@ def test_point_in_time_disclosures_and_news(store):
     assert store.read_events(A, news, T + 210)["records"][0]["first_published_at"] == T
 
 
-def test_safe_date_only_and_unknown_time_and_nonempty_coverage(store):
+def test_safe_date_only_and_unknown_time_and_nonempty_coverage(store: EvidenceStore) -> None:
     date_only = dict(STORY, published_date="2025-01-02", source_timezone="America/New_York")
     date_only.pop("published_at")
     date_only.pop("available_at")
@@ -129,7 +132,7 @@ def test_safe_date_only_and_unknown_time_and_nonempty_coverage(store):
         assert result["coverage"] == quality and result["records"] == []
 
 
-def test_retry_does_not_rewrite_first_observation_or_republish_changed_bytes(store):
+def test_retry_does_not_rewrite_first_observation_or_republish_changed_bytes(store: EvidenceStore) -> None:
     first = store.publish_events(A, STOCK, SCOPE, "news", [dict(STORY, collected_at=T + 500)])
     retry = store.publish_events(A, STOCK, SCOPE, "news", [dict(STORY, collected_at=T + 1000)])
     assert first == retry
@@ -143,7 +146,7 @@ def test_retry_does_not_rewrite_first_observation_or_republish_changed_bytes(sto
         store.publish_events(A, STOCK, SCOPE, "news", [dict(STORY, collected_at=T + 1500)])
 
 
-def test_no_private_metadata_or_conflicting_versions(store):
+def test_no_private_metadata_or_conflicting_versions(store: EvidenceStore) -> None:
     for extra in (dict(account="real"), dict(order="broker"), dict(source="/private/registry")):
         with pytest.raises(ValueError):
             store.publish_events(A, STOCK, dict(SCOPE, **extra), "news", [STORY])
@@ -151,7 +154,7 @@ def test_no_private_metadata_or_conflicting_versions(store):
         store.publish_events(A, STOCK, SCOPE, "news", [STORY, dict(STORY, title="Rewrite")])
 
 
-def test_auxiliary_data_never_carries_private_account_or_order_fields(store):
+def test_auxiliary_data_never_carries_private_account_or_order_fields(store: EvidenceStore) -> None:
     from src.nautilus_daily.okx import DEFAULT
 
     scope = dict(start=T, end=T + DAY, source="OKX")
@@ -164,7 +167,7 @@ def test_auxiliary_data_never_carries_private_account_or_order_fields(store):
             store.publish_aux(A, DEFAULT, scope, "book", [bad])
 
 
-def test_failed_publication_cannot_be_discovered_and_retry_reuses_version(store, tmp_path):
+def test_failed_publication_cannot_be_discovered_and_retry_reuses_version(store: EvidenceStore, tmp_path: Path) -> None:
     from src.evidence.index import Unavailable
 
     failed = EvidenceStore(tmp_path, "host=/missing-vibe-test-socket dbname=postgres")
@@ -186,3 +189,46 @@ def test_failed_publication_cannot_be_discovered_and_retry_reuses_version(store,
         store.read_events(A, good, T + 100)
     manifest.write_text(json.dumps(data))
     assert store.read_events(A, good, T + 100)["records"][0]["title"] == "First edition"
+
+
+def test_disclosures_cannot_hide_missing_coverage_or_private_fields(store: EvidenceStore) -> None:
+    for scope in (
+        dict(SCOPE, actual_start=T + 1000, actual_end=T + DAY),
+        dict(SCOPE, actual_start=T, actual_end={"account": "private"}),
+        dict(SCOPE, actual_start=T - DAY, actual_end=T),
+    ):
+        with pytest.raises(ValueError, match="coverage"):
+            store.publish_events(A, STOCK, scope, "news", [])
+    for story in (
+        dict(STORY, summary="/Users/example/private/ledger"),
+        dict(STORY, url="https://example.org/?token=secret"),
+    ):
+        with pytest.raises(ValueError):
+            store.publish_events(A, STOCK, SCOPE, "news", [story])
+
+
+def test_revised_news_tracks_changes_and_respects_revoked_predecessor(store: EvidenceStore) -> None:
+    first = store.publish_events(A, STOCK, SCOPE, "news", [STORY])
+    changed = dict(STORY, title="New information", published_at=T + 300, available_at=T + 400)
+    key = store.publish_events(A, STOCK, SCOPE, "news", [STORY, changed], previous=first, reason="Update")
+    view = store.read_events(A, key, T + 400)
+    assert view["changes"] == dict(start=T + 400, end=T + DAY, fields=["title"])
+    store.revoke(A, first)
+    assert "previous" not in store.read_events(A, key, T + 400)
+
+
+@pytest.mark.skipif(not os.getenv("VIBE_EVIDENCE_V2_PYTHON"), reason="independent v2")
+def test_backfill_needs_availability_and_never_replays_an_after_close_repair(store: EvidenceStore) -> None:
+    from src.nautilus_daily.okx import DEFAULT
+
+    series = dict(start=T - 60000, end=T, interval="1m", price_type="trade", adjustment="na", source="OKX")
+    row = dict(time=T - 60000, open="101", high="102", low="99", close="100", raw_volume="5", confirmed=True)
+    missing = store.publish_market(A, DEFAULT, series, [])
+    with pytest.raises(ValueError, match="availability"):
+        store.publish_market(A, DEFAULT, series, [row], previous=missing, reason="Backfill")
+    repaired = store.publish_market(
+        A, DEFAULT, series, [dict(row, available_at=T + 5)], previous=missing, reason="Backfill"
+    )
+    assert store.read_market(A, repaired, T - 60000, T, T)["bars"] == []
+    after = store.read_market(A, repaired, T - 60000, T, T + 5)
+    assert len(after["bars"]) == 1 and not after["engine"]

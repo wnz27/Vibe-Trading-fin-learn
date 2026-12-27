@@ -1,5 +1,6 @@
 """Open a real filed stock note through Vibe and query its point-in-time evidence."""
 
+from pathlib import Path
 import os
 
 import pytest
@@ -14,7 +15,9 @@ from src.projects import shared
     not (os.getenv("VIBE_EVIDENCE_DSN") and os.getenv("VIBE_EVIDENCE_V2_PYTHON")),
     reason="requires a disposable PostgreSQL database and independent Nautilus v2",
 )
-def test_filed_equity_research_filters_market_and_disclosures_at_the_same_cutoff(tmp_path, monkeypatch):
+def test_filed_equity_research_filters_market_and_disclosures_at_the_same_cutoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tests.evidence_equity_sample import FIRST, CLOSE, END, generate
 
     pytest.importorskip("psycopg")

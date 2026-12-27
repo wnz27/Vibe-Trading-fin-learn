@@ -14,10 +14,12 @@ export type Choice = {
   };
 };
 
-export type Disclosure = Period & {
+type Revision = { previous?: string; changes?: Period & { fields: string[] }; reason?: string };
+
+export type Disclosure = Period & Revision & {
   kind: "news" | "fundamentals"; source: string; snapshot_id: string; purpose: string;
   coverage: "complete" | "partial" | "unavailable" | "unknown";
-  previous?: string; reason?: string;
+  actual_start?: number; actual_end?: number; limitation?: string;
   records: {
     id: string; published_at: number; available_at: number; title?: string; url?: string;
     published_date?: string; first_published_at?: number; collected_at?: number;
@@ -25,16 +27,15 @@ export type Disclosure = Period & {
   }[];
 };
 
-export type LinkedEvidence = Omit<Choice, "in_run"> & Selection & {
+export type LinkedEvidence = Omit<Choice, "in_run"> & Selection & Revision & {
   status: "linked"; filed_reference: string; origin: string; choices: Choice[];
   gaps: (Period & { reason: string })[]; events: Disclosure[];
   coverage?: {
     expected: number; actual: number; duplicates: number;
     closures: (Period & { status: "closed" | "halt" | "break" })[];
   };
-  previous?: string; changes?: Period & { fields: string[] }; reason?: string;
   bars: (Reading & { close_time: number; available_at: number; published_at: number; raw_volume: string | null; trade_date: string })[];
-  engine: Reading[]; engine_error?: string;
+  engine: Reading[]; engine_error?: string; original_engine?: Reading[];
   run: null | {
     run_id: string; path_id: string; freeze_id: string; engine: string; strategy_version: string;
     parameters: Record<string, unknown>; series_id: string; study_date: string; revision: number;
@@ -66,14 +67,14 @@ export function compareBars(snapshot: string, expected: Reading[], vibe: Reading
   for (let i = 0; i < count; i++) {
     for (const field of ["time", ...fields] as const) {
       const want = expected[i]?.[field];
-      const first = vibe[i]?.[field];
-      const second = engine[i]?.[field];
-      const third = vela?.[i]?.[field];
-      if (canonical(want) !== canonical(first) || canonical(want) !== canonical(second) ||
-          (vela && canonical(want) !== canonical(third))) {
+      const vibeValue = vibe[i]?.[field];
+      const engineValue = engine[i]?.[field];
+      const velaValue = vela?.[i]?.[field];
+      if (canonical(want) !== canonical(vibeValue) || canonical(want) !== canonical(engineValue) ||
+          (vela && canonical(want) !== canonical(velaValue))) {
         return {
           snapshot, time: expected[i]?.time ?? vibe[i]?.time ?? engine[i]?.time ?? vela?.[i].time,
-          field, expected: want, vibe: first, engine: second, vela: third,
+          field, expected: want, vibe: vibeValue, engine: engineValue, vela: velaValue,
         };
       }
     }

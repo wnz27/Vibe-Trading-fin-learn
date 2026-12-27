@@ -481,9 +481,14 @@ def read_binding(root: Path, series: str) -> Record:
 
 
 def read_day(
-    root: Path, binding: Record, day: date, known: dict[int, str] | None = None
+    root: Path,
+    binding: Record,
+    day: date,
+    known: dict[int, str] | None = None,
+    *,
+    revision: int | None = None,
 ) -> Record:
-    """Verify the numeric revision chain. Never fall back to a stale valid file."""
+    """Return the selected or latest revision only after verifying the entire chain."""
     with ExitStack() as stack:
         parent = _open(stack, str(root))
         series = _open(stack, identifier(binding["series_id"]), parent)
@@ -496,16 +501,20 @@ def read_day(
             "修订文件名无效",
         )
         require(max(int(n[:-5]) for n in names) == len(names), "修订链不连续")
-        data: Record = {}
-        for revision in range(1, len(names) + 1):
-            data = _read(folder, f"{revision}.json")
-            validate(data, binding, day, revision)
+        selected = len(names) if revision is None else revision
+        require(type(selected) is int and 1 <= selected <= len(names), "指定摘要修订不存在")
+        result: Record = {}
+        for seq in range(1, len(names) + 1):
+            data = _read(folder, f"{seq}.json")
+            validate(data, binding, day, seq)
+            if seq == selected:
+                result = data
             if known is not None:
                 revision_hash = digest(
                     {k: v for k, v in data.items() if k != "published_at"}
                 )
                 require(
-                    known.setdefault(revision, revision_hash) == revision_hash,
+                    known.setdefault(seq, revision_hash) == revision_hash,
                     "同修订内容冲突",
                 )
-        return data
+        return result

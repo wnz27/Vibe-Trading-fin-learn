@@ -1,5 +1,5 @@
 import { VelaCandles } from "./VelaCandles";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { compareBars, fields, utc, type LinkedEvidence, type Reading } from "@/lib/evidence";
 
@@ -23,7 +23,15 @@ export function EvidenceBars({ view }: { view: LinkedEvidence }) {
   const first = Math.floor(selected / perPage) * perPage;
   const page = useMemo(() => bars.slice(first, first + perPage), [bars, first]);
   const last = first + page.length;
-  const difference = useMemo(() => compareBars(view.snapshot_id, bars, bars, engine), [view, bars, engine]);
+  const expected = view.original_engine ?? bars;
+  const [difference, setDifference] = useState(() => compareBars(view.snapshot_id, expected, bars, engine));
+  const compareCursor = useCallback((index: number, candle: Reading) => {
+    // Check the received sequence, independent of the table's alignment by time.
+    const found = compareBars(view.snapshot_id, expected.slice(index, index + 1), bars.slice(index, index + 1),
+      engine.slice(index, index + 1), [candle]);
+    if (found) setDifference(prior => prior && prior.time < found.time ? prior : found);
+  }, [view.snapshot_id, expected, bars, engine]);
+  const mismatchIndex = difference && bars.findIndex(row => row.time === difference.time);
   const byTime = useMemo(() => new Map(engine.map(row => [row.time, row])), [engine]);
   const local = new Intl.DateTimeFormat("sv-SE", {
     timeZone: instrument.timezone, dateStyle: "short", timeStyle: "medium",
@@ -60,16 +68,21 @@ export function EvidenceBars({ view }: { view: LinkedEvidence }) {
       </div>
     </details>}
     {missing && <p className="text-warning">{t("missing")}</p>}
-    {engine_error ? <p role="alert" className="text-warning">v2 · {engine_error}</p> :
-      difference && <p role="alert" className="text-warning">{t("shift")} · {utc(difference.time)} · {difference.field}
-        {" · "}Vibe {difference.vibe ?? "—"} · v2 {difference.engine ?? "—"}</p>}
+    {engine_error && <p role="alert" className="text-warning">v2 · {engine_error}</p>}
+    {difference && <p role="alert" className="break-all text-warning">
+      {t("shift")} · {difference.snapshot} · {utc(difference.time)} · {difference.field}
+      {view.original_engine && <> · {t("receipt")} {difference.expected ?? "—"}</>}
+      {" · "}Vibe {difference.vibe ?? "—"} · v2 {difference.engine ?? "—"} · Vela {difference.vela ?? "—"}
+      {mismatchIndex != null && mismatchIndex >= 0 &&
+        <button type="button" className="ms-2 underline" onClick={() => setSelected(mismatchIndex)}>{t("locate")}</button>}
+    </p>}
     {!bars.length ? <p>{t("noBars")}</p> : <>
       <div className="flex flex-wrap items-center gap-2">
         <strong className="me-auto">{t("page")} · {first + 1}–{last} / {bars.length} · v2 {engine.length}</strong>
         <button className={button} disabled={!first} onClick={() => setSelected(first - perPage)}>{t("translation:reports.previous")}</button>
         <button className={button} disabled={last >= bars.length} onClick={() => setSelected(last)}>{t("translation:reports.next")}</button>
       </div>
-      <VelaCandles key={first} view={view} first={first} page={page} byTime={byTime} selected={selected} choose={setSelected} />
+      <VelaCandles key={first} view={view} first={first} page={page} compareCursor={compareCursor} selected={selected} choose={setSelected} />
       <div className="relative max-h-64 overflow-auto rounded border" dir="ltr">
         <table className="w-full whitespace-nowrap text-end font-mono tabular-nums [&_td]:p-1.5 [&_th]:p-1.5">
           <thead className="sticky top-0 bg-muted text-muted-foreground">

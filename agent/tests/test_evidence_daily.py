@@ -1,5 +1,6 @@
 """Offline public OKX acquisition and immutable series identity."""
 
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from src.nautilus_daily import okx
 
 
-def test_new_swap_requests_native_code_and_keeps_original_contract_count(monkeypatch):
+def test_new_swap_requests_native_code_and_keeps_original_contract_count(monkeypatch: pytest.MonkeyPatch) -> None:
     symbol = uuid4().hex[:8].upper()
     filters = dict(okx.FILTERS, instId=f"{symbol}-USDT-SWAP", ctValCcy=symbol, ctVal="0.25", tickSz="0.05")
     instrument = okx.definition(filters)
@@ -29,7 +30,7 @@ def test_new_swap_requests_native_code_and_keeps_original_contract_count(monkeyp
         okx.market_rows(instrument, 0, 60000)
 
 
-def test_utc_book_capture_is_pinned_to_the_series_definition(tmp_path, monkeypatch):
+def test_utc_book_capture_is_pinned_to_the_series_definition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from datetime import UTC, datetime
 
     from src.nautilus_daily.okx_daily import capture, register_instrument
@@ -49,7 +50,9 @@ def test_utc_book_capture_is_pinned_to_the_series_definition(tmp_path, monkeypat
         register_instrument(tmp_path, okx.DEFAULT)
 
 
-def test_new_swap_has_its_own_v2_day_and_rejects_mismatched_evidence(tmp_path, monkeypatch):
+def test_new_swap_has_its_own_v2_day_and_rejects_mismatched_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
     from datetime import date
 

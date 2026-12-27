@@ -11,6 +11,9 @@ from src.projects.ids import check_id
 
 from . import catalog
 
+# Publication, revocation and rebuild must serialize, including the first table creation.
+PUBLICATION_LOCK = 71381237
+
 
 class Unavailable(Exception):
     """The index cannot answer. Never interpret this as an empty result."""
@@ -35,7 +38,7 @@ class Index:
         try:
             with psycopg.connect(self.dsn, connect_timeout=3) as db:
                 if write:
-                    db.execute("SELECT pg_advisory_xact_lock(71381237)")
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
                     db.execute("""CREATE TABLE IF NOT EXISTS vibe_evidence (
                         archive text, project text, id text, kind text NOT NULL,
                         seal text NOT NULL, links jsonb NOT NULL,

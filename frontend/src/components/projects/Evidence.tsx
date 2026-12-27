@@ -34,13 +34,38 @@ function WindowForm({ current, select }: { current: Selection; select: (next: Se
   </form>;
 }
 
+function Revision({ previous, reason, changes }: Pick<Disclosure, "previous" | "reason" | "changes">) {
+  const { t } = useTranslation("evidence");
+  return previous && <p className="break-all text-xs">{t("previous")} · {previous} · {reason}
+    {changes && <> · {span(changes)} · {changes.fields.join(", ")}</>}
+  </p>;
+}
+
+function ResearchDraft({ view }: { view: LinkedEvidence }) {
+  const { t } = useTranslation(["evidence", "translation"]);
+  const { series, instrument, run } = view;
+  if (!view.bars.length || view.gaps.length || view.engine_error || view.engine.length !== view.bars.length) return null;
+  const lines = [
+    t("translation:home.periodPrompt", { symbol: instrument.id }),
+    [instrument.product, series.interval, series.price_type, series.adjustment, span(view)].join(" · "),
+    [t("snapshot"), view.snapshot_id, t("cutoff"), utc(view.cutoff)].join(" · "),
+  ];
+  if (run?.series_id && run.inputs.some(input => input.snapshot_id === view.snapshot_id)) {
+    lines.push(t("ledger") + " · " + run.series_id);
+  }
+  return <Link className={button} to="/" state={{ paperDraft: lines.join("\n") }}>{t("draft")}</Link>;
+}
+
 function Disclosures({ events }: { events: Disclosure[] }) {
   const { t } = useTranslation("evidence");
   return events.map(event => <section key={event.snapshot_id} className="space-y-1 border-t pt-3">
     <h4 className="font-medium">{t(event.kind)} · {event.source} · {t(event.coverage)}</h4>
     <p className="break-all text-xs text-muted-foreground">{span(event)} · {event.purpose} · {event.snapshot_id}</p>
-    {event.previous && <p className="break-all text-xs">{t("previous")} · {event.previous} · {event.reason}</p>}
-    {!event.records.length && event.coverage === "complete" && <p>{t("empty")}</p>}
+    {event.actual_start != null && event.actual_end != null &&
+      <p className="text-xs">{t("actual")} · {span({ start: event.actual_start, end: event.actual_end })}</p>}
+    {event.limitation && <p className="text-warning">{event.limitation}</p>}
+    <Revision previous={event.previous} reason={event.reason} changes={event.changes} />
+    {!event.records.length && event.coverage === "complete" && !event.limitation && <p>{t("empty")}</p>}
     {event.records.map(row => <article key={row.id} className="space-y-1 py-1">
       <strong>{row.title ?? [row.issuer, row.period, row.metric, row.value, row.unit].join(" ")}</strong>
       {row.summary && <p>{row.summary}</p>}
@@ -183,6 +208,7 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
             <strong>{view.instrument.id} · {view.series.interval} · {view.series.price_type} · {view.series.adjustment}</strong>
             {!choices.find(item => item.snapshot_id === view.snapshot_id)?.in_run && <strong className="text-warning">{t("outside")}</strong>}
             {!view.run && <span>{t("noRun")}</span>}
+            <ResearchDraft view={view} />
           </p>
           <div className="space-y-1 break-all text-xs text-muted-foreground">
             <p>{t("snapshot")} · {view.snapshot_id} · {t("source")} · {view.series.source} · {view.instrument.symbol}</p>
@@ -202,8 +228,7 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
                 onClick={() => select({ snapshot_id: view.snapshot_id, cutoff: view.cutoff, start: view.series.start, end: view.series.end })}>
                 {t("inputRange")}
               </button>}
-            {view.previous && <p>{t("previous")} · {view.previous} · {view.reason}
-              {view.changes && <> · {span(view.changes)} · {view.changes.fields.join(", ")}</>}</p>}
+            <Revision previous={view.previous} reason={view.reason} changes={view.changes} />
           </div>
           {view.gaps.map((gap, index) => <p key={index} className="text-warning">{t("gap")} · {span(gap)} · {gap.reason}</p>)}
           <EvidenceBars view={view} />

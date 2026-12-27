@@ -1,5 +1,6 @@
 """Round trips through independent Nautilus v2, including the actual on_bar callback."""
 
+from pathlib import Path
 import os
 
 import pytest
@@ -33,7 +34,7 @@ LAST = dict(time=MIDNIGHT - MINUTE, open="101", high="102", low="99", close="100
 
 
 @V2
-def test_exchange_day_uses_open_time_and_only_delivers_on_close(tmp_path):
+def test_exchange_day_uses_open_time_and_only_delivers_on_close(tmp_path: Path) -> None:
     series: dict = dict(TRADE, start=MIDNIGHT - 2 * MINUTE, end=MIDNIGHT + MINUTE)
     rows = [
         dict(LAST, time=series["start"], open="100", high="103", low="98", close="101", raw_volume="12"),
@@ -53,10 +54,14 @@ def test_exchange_day_uses_open_time_and_only_delivers_on_close(tmp_path):
         for endpoint in ("bars", "engine"):
             keys = "trade_date time close_time open high low close volume".split()
             assert [tuple(row[key] for key in keys) for row in view[endpoint]] == expected[:count]
+    before = catalog.read(tmp_path, BTC, series, meta, series["start"], MIDNIGHT, series["end"])
+    after = catalog.read(tmp_path, BTC, series, meta, MIDNIGHT, series["end"], series["end"])
+    for endpoint in ("bars", "engine"):
+        assert before[endpoint] + after[endpoint] == view[endpoint]
 
 
 @V2
-def test_mark_price_has_no_trade_volume_and_uses_its_own_precision(tmp_path):
+def test_mark_price_has_no_trade_volume_and_uses_its_own_precision(tmp_path: Path) -> None:
     series: dict = dict(TRADE, price_type="mark")
     row = dict(LAST, raw_volume=None, close="100.00000001")
     meta = catalog.publish(tmp_path, BTC, series, [row])
@@ -77,22 +82,23 @@ def test_mark_price_has_no_trade_volume_and_uses_its_own_precision(tmp_path):
         {"high": "100"},
         {"low": "NaN"},
         {"instrument_id": "BTC-USDT-SWAP.OTHER"},
+        {"instrument_id": "BTC-USDT.OKX"},
         {"price_type": "mark"},
         {"close_time": MIDNIGHT + 1},
     ],
 )
-def test_conflicting_identity_or_lossy_candle_rejected(tmp_path, changed):
+def test_conflicting_identity_or_lossy_candle_rejected(tmp_path: Path, changed: dict) -> None:
     with pytest.raises(ValueError):
         catalog.publish(tmp_path, BTC, TRADE, [dict(LAST, **changed)])
 
 
-def test_two_different_closes_for_same_open_rejected(tmp_path):
+def test_two_different_closes_for_same_open_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="conflict"):
         catalog.publish(tmp_path, BTC, TRADE, [LAST, dict(LAST, close="100.1")])
 
 
 @V2
-def test_valid_minutes_survive_gaps_without_filling_or_crossing_query_bounds(tmp_path):
+def test_valid_minutes_survive_gaps_without_filling_or_crossing_query_bounds(tmp_path: Path) -> None:
     series: dict = dict(TRADE, end=MIDNIGHT + 3 * MINUTE)
     rows = [
         LAST,
@@ -109,7 +115,7 @@ def test_valid_minutes_survive_gaps_without_filling_or_crossing_query_bounds(tmp
 
 
 @V2
-def test_empty_catalog_can_explain_an_outage(tmp_path):
+def test_empty_catalog_can_explain_an_outage(tmp_path: Path) -> None:
     meta = catalog.publish(tmp_path, BTC, TRADE, [])
     view = catalog.read(tmp_path, BTC, TRADE, meta, TRADE["start"], MIDNIGHT, MIDNIGHT)
     assert not view["bars"] and not view["engine"]
@@ -117,7 +123,7 @@ def test_empty_catalog_can_explain_an_outage(tmp_path):
 
 
 @V2
-def test_only_retrospective_read_sees_late_correction(tmp_path):
+def test_only_retrospective_read_sees_late_correction(tmp_path: Path) -> None:
     correction = dict(LAST, close="100.1", published_at=MIDNIGHT + 20, available_at=MIDNIGHT + 40)
     meta = catalog.publish(tmp_path, BTC, TRADE, [correction])
     for delay in (0, 20, 40):
@@ -149,7 +155,7 @@ CLOSE = OPEN + 390 * MINUTE
 
 
 @V2
-def test_stock_sessions_distinguish_zero_halts_closures_and_missing_minutes(tmp_path):
+def test_stock_sessions_distinguish_zero_halts_closures_and_missing_minutes(tmp_path: Path) -> None:
     sessions = [
         dict(start=OPEN - DAY, end=CLOSE - DAY, status="closed", trade_date="2025-01-01"),
         dict(start=OPEN, end=OPEN + MINUTE, status="open", trade_date="2025-01-02"),
@@ -171,7 +177,7 @@ def test_stock_sessions_distinguish_zero_halts_closures_and_missing_minutes(tmp_
 
 
 @V2
-def test_adjusted_daily_bars_follow_session_close_and_factor_publication(tmp_path):
+def test_adjusted_daily_bars_follow_session_close_and_factor_publication(tmp_path: Path) -> None:
     sessions = [dict(start=OPEN, end=CLOSE, status="open", trade_date="2025-01-02")]
     factor = dict(base_date="2025-01-02", version="2", published_at=CLOSE + 1, effective_at=CLOSE + 10)
     series: dict = dict(
@@ -194,7 +200,7 @@ def test_adjusted_daily_bars_follow_session_close_and_factor_publication(tmp_pat
 
 
 @V2
-def test_dynamic_swap_switch_preserves_tick_size_and_units(tmp_path):
+def test_dynamic_swap_switch_preserves_tick_size_and_units(tmp_path: Path) -> None:
     from uuid import uuid4
 
     symbol = uuid4().hex[:8].upper()
@@ -216,7 +222,7 @@ def test_dynamic_swap_switch_preserves_tick_size_and_units(tmp_path):
 
 
 @V2
-def test_damaged_catalog_refuses_read_and_never_replaces_original(tmp_path):
+def test_damaged_catalog_refuses_read_and_never_replaces_original(tmp_path: Path) -> None:
     meta = catalog.publish(tmp_path, BTC, TRADE, [LAST])
     next(tmp_path.rglob("*.parquet")).write_bytes(b"truncated")
     with pytest.raises(ValueError, match="checksum"):
@@ -252,13 +258,15 @@ def test_damaged_catalog_refuses_read_and_never_replaces_original(tmp_path):
         ),
     ],
 )
-def test_market_identity_cannot_smuggle_private_fields_to_the_browser(tmp_path, instrument, series):
+def test_market_identity_cannot_smuggle_private_fields_to_the_browser(
+    tmp_path: Path, instrument: dict, series: dict
+) -> None:
     with pytest.raises(ValueError, match="private"):
         catalog.publish(tmp_path, instrument, series, [LAST])
 
 
 @V2
-def test_sampled_source_never_claims_complete_coverage(tmp_path):
+def test_sampled_source_never_claims_complete_coverage(tmp_path: Path) -> None:
     series = dict(TRADE, coverage="partial")
     meta = catalog.publish(tmp_path, BTC, series, [LAST])
     assert meta["gaps"] == [dict(start=MIDNIGHT - MINUTE, end=MIDNIGHT, reason="partial")]

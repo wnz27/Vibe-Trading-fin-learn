@@ -13,6 +13,7 @@ from .contract import Record, digest, number, require, start
 INSTRUMENT = "BTC-USDT-SWAP"
 HOUR = 3600000
 DAY = 24 * HOUR
+BAR_MS = {"1m": 60000, "1H": HOUR}
 FILTERS = dict(
     instId=INSTRUMENT,
     state="live",
@@ -85,7 +86,7 @@ def check_swap(instrument: Record) -> None:
     )
 
 
-def fetch(endpoint: str, *, instId: str = INSTRUMENT, **params) -> list:
+def fetch(endpoint: str, *, instId: str = INSTRUMENT, **params: str | int) -> list:
     """Read public data only, without account configuration or credentials."""
     query = urlencode(dict(instId=instId, **params))
     request = Request(
@@ -131,7 +132,7 @@ def market_rows(instrument: Record, begin: int, end: int, *, bar: str = "1m", ma
     """Collect a full opening-time grid for publication, retaining source quantities."""
     check_swap(instrument)
     endpoint = "market/history-mark-price-candles" if mark else "market/history-candles"
-    period = {"1m": 60000, "1H": HOUR}[bar]
+    period = BAR_MS[bar]
     require(begin < end and begin % period == end % period == 0, "行情区间不匹配")
     result = []
     while end > begin:
@@ -151,7 +152,7 @@ def candles(
 ) -> list:
     """Retain P1's close-stamped tuple format and a separate original volume column."""
     rows = market_rows(instrument, begin, end, bar=bar, mark=mark)
-    period = {"1m": 60000, "1H": HOUR}[bar]
+    period = BAR_MS[bar]
     if contracts is not None:
         contracts.extend(r["raw_volume"] for r in rows)
     return [[r["time"] + period, r["open"], r["high"], r["low"], r["close"], r["volume"] or "0"] for r in rows]

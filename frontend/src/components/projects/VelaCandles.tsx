@@ -17,18 +17,17 @@ type Props = {
   view: LinkedEvidence;
   page: Reading[];
   first: number;
-  byTime: Map<number, Reading>;
+  compareCursor: (index: number, candle: Reading) => void;
   selected: number;
   choose: (index: number) => void;
 };
 
-export function VelaCandles({ view, first, page, byTime, selected, choose }: Props) {
+export function VelaCandles({ view, first, page, compareCursor, selected, choose }: Props) {
   const { t } = useTranslation("evidence");
   const host = useRef<HTMLDivElement>(null);
   const output = useRef<HTMLOutputElement>(null);
   const [chart, setChart] = useState<Vela>();
   const [failed, setFailed] = useState(false);
-  const [difference, setDifference] = useState<ReturnType<typeof compareBars>>(null);
 
   useEffect(() => {
     let active = true;
@@ -40,10 +39,12 @@ export function VelaCandles({ view, first, page, byTime, selected, choose }: Pro
         volume: bar.volume == null ? undefined : Number(bar.volume),
       }));
       // Vela takes numeric candles. Refuse values that cannot round-trip before rendering.
-      const loss = compareBars(view.snapshot_id, page, page, page, data.map(reading));
+      const numeric = data.map(reading);
+      const loss = compareBars(view.snapshot_id, page, page, page, numeric);
       if (loss) {
-        loss.engine = byTime.get(loss.time)?.[loss.field] ?? null;
-        setDifference(loss);
+        const index = page.findIndex(bar => bar.time === loss.time);
+        compareCursor(first + index, numeric[index]);
+        setFailed(true);
         return;
       }
       const { Vela } = await import("@luxalgo/vela");
@@ -67,10 +68,8 @@ export function VelaCandles({ view, first, page, byTime, selected, choose }: Pro
         // Update at pointer speed directly from the renderer, including missing mark volume.
         const bar = reading(ohlc);
         output.current.value = [utc(bar.time), ...fields.map(key => bar[key] ?? t("none"))].join(" · ");
-        const market = page.filter(item => item.time === bar.time);
-        const received = byTime.get(bar.time);
-        const observed = compareBars(view.snapshot_id, market, market, received ? [received] : [], [bar]);
-        if (observed) setDifference(previous => previous && previous.time <= observed.time ? previous : observed);
+        const index = page.findIndex(item => item.time === bar.time);
+        if (index >= 0) compareCursor(first + index, bar);
       });
       setChart(instance);
     }
@@ -79,7 +78,7 @@ export function VelaCandles({ view, first, page, byTime, selected, choose }: Pro
       active = false;
       instance?.destroy();
     };
-  }, [view, page, first, byTime, choose, t]);
+  }, [view, page, first, compareCursor, choose, t]);
 
   useEffect(() => {
     const bar = view.bars[selected];
@@ -92,7 +91,5 @@ export function VelaCandles({ view, first, page, byTime, selected, choose }: Pro
     <div ref={host} className="h-[280px]" />
     {chart && <output ref={output} aria-label="Vela" className="block p-1 font-mono">{t("hover")}</output>}
     {failed && <p role="alert" className="text-warning">Vela · {t("failure")}</p>}
-    {difference && <p role="alert" className="text-warning">{t("shift")} · {utc(difference.time)} · {difference.field}
-      {" · "}Vibe {difference.vibe ?? "—"} · v2 {difference.engine ?? "—"} · Vela {difference.vela ?? "—"}</p>}
   </div>;
 }

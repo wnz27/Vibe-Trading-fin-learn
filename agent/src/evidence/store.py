@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from src.nautilus_daily.contract import digest, require
+from src.projects.ids import check_id
 from .index import Index
 from . import catalog, disclosures
 
@@ -45,6 +46,15 @@ class EvidenceStore(Index):
         if links:
             identity["links"] = digest(links)
         key = digest(identity)
+        if not links:
+            check_id(project, "prj")
+            log = self.root / "attempts" / project
+            log.mkdir(parents=True, exist_ok=True)
+            collected = sorted({r["collected_at"] for r in rows if type(r.get("collected_at")) is int})
+            with (log / f"{key}.jsonl").open("a", encoding="utf-8") as attempts:
+                attempts.write(
+                    json.dumps(dict(attempted_at=time.time_ns() // 1_000_000, collected_at=collected)) + "\n"
+                )
         with TemporaryDirectory(dir=self.root) as temp:
             directory = Path(temp)
             if kind == "catalog":
@@ -75,6 +85,7 @@ class EvidenceStore(Index):
         reason: str | None = None,
     ) -> str:
         revision = {}
+        rows = disclosures.prepare(kind, series, rows)
         if previous:
             prior = self.get(project, previous)
             require(
@@ -84,15 +95,18 @@ class EvidenceStore(Index):
                 and reason,
                 "Incompatible disclosure revision",
             )
-            revision = dict(previous=previous, reason=reason)
-        return self._publish(
-            project, kind, instrument, series, disclosures.prepare(kind, series, rows), revision=revision
-        )
+            revision = dict(
+                previous=previous, reason=reason, changes=disclosures.changes(kind, series, self.records(prior), rows)
+            )
+        return self._publish(project, kind, instrument, series, rows, revision=revision)
 
     def read_events(self, project: str, key: str, cutoff: int) -> dict:
         data = self.get(project, key)
         require(data["kind"] in disclosures.KINDS, "Invalid disclosure snapshot")
-        return disclosures.visible(data, self.records(data), cutoff)
+        result = disclosures.visible(data, self.records(data), cutoff)
+        if result.get("previous") and not self.find(project, key=result["previous"]):
+            result.pop("previous")
+        return result
 
     def register_run(self, project: str, summary: dict, run: dict) -> str:
         """Bind an exact v1 summary to the verified handoff, independently of Vibe note ids."""
@@ -106,7 +120,10 @@ class EvidenceStore(Index):
         from src.projects.shared import get_store
 
         note, _ = get_store().filed_revision(filed_reference)
-        require(note.project_id == project and not note.is_nautilus_review, "Invalid research filing")
+        require(
+            note.project_id == project and not note.is_nautilus_review and type(cutoff) is int,
+            "Invalid research filing",
+        )
         primary = self.get(project, market)["identity"]
         require(primary["kind"] == "catalog", "Missing market snapshot")
         inputs = []
@@ -199,6 +216,8 @@ def _changes(old: list[dict], rows: list[dict], series: dict) -> dict:
     changes = {}
     for t in before.keys() | after.keys():
         if t not in before or t not in after:
+            if t in after and after[t].get("confirmed"):
+                require("published_at" in after[t] or "available_at" in after[t], "Missing backfill availability")
             changes[t] = ["coverage"]
             continue
         changed = [
@@ -206,10 +225,20 @@ def _changes(old: list[dict], rows: list[dict], series: dict) -> dict:
             for k in ("open", "high", "low", "close", "raw_volume")
             if after[t].get(k) is not None and Decimal(before[t][k]) != Decimal(after[t][k])
         ]
-        if changed:
+        close = before[t]["close_time"]
+        known = max(after[t].get("published_at", close), after[t].get("available_at", close))
+        if changed or before[t]["available_at"] > close:
             require("published_at" in after[t] or "available_at" in after[t], "Missing correction availability")
+            require(known >= before[t]["available_at"], "Correction predates prior availability")
+        if not after[t].get("confirmed") or before[t]["raw_volume"] is not None and after[t].get("raw_volume") is None:
+            changed.append("coverage")
+        if known != before[t]["available_at"]:
+            changed.append("available_at")
+        if changed:
             changes[t] = changed
     if not changes:
         return dict(start=series["start"], end=series["end"], fields=["rules"])
-    period = {"1m": 60000, "1h": 3600000, "1d": 86400000}[series["interval"]]
-    return dict(start=min(changes), end=max(changes) + period, fields=sorted(set().union(*changes.values())))
+    period = catalog.PERIOD_MS[series["interval"]]
+    last = max(changes)
+    end = before[last]["close_time"] if last in before else min(last + period, series["end"])
+    return dict(start=min(changes), end=end, fields=sorted(set().union(*changes.values())))

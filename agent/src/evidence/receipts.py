@@ -1,10 +1,9 @@
 """Check the sealed daily simulation receipt before indexing any links."""
 
 from datetime import date, datetime
-from hashlib import sha256
-import json
 import re
 
+from .catalog import checksum
 from .store import EvidenceStore
 from src.nautilus_daily.contract import BINDING, digest, fingerprint, require, validate, validate_binding
 
@@ -91,14 +90,15 @@ def validate_run(store: EvidenceStore, project: str, summary: dict, run: dict) -
             and (entry["end"] == start if name == "warmup" else (entry["start"], entry["end"]) == (start, end)),
             "Incomplete or inconsistent replay input",
         )
-    received = json.dumps(run["engine_bars"], sort_keys=True, separators=(",", ":")).encode()
-    require(sha256(received).hexdigest() == inputs["trade"]["checksum"], "Replay input checksum mismatch")
+    require(checksum(run["engine_bars"]) == inputs["trade"]["checksum"], "Replay input checksum mismatch")
     for key, fields in (("fills", ("price", "before", "after")), ("positions", ("quantity",))):
         for record in run[key]:
             allowed = {"time", *fields} if key == "positions" else {"time", "sequence", *fields}
             require(
                 set(record) == allowed
-                and start <= record["time"] <= end
+                and type(record["time"]) is int
+                and (start < record["time"] if key == "fills" else start <= record["time"])
+                and record["time"] <= end
                 and all(DECIMAL.fullmatch(record[f]) for f in fields),
                 "Invalid portfolio reference",
             )
