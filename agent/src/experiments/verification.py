@@ -5,8 +5,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Decimal, DecimalException, localcontext
 
-from src.nautilus_daily.contract import number, require
+from src.nautilus_daily.contract import Invalid, number, require
 
+MINUTE_MS = 60_000
+SETTLEMENT_MS = 8 * 60 * MINUTE_MS
 PATH = set("instrument arm start end budget capital received events minutes closing".split())
 INPUTS = {"trade", "mark", "warmup", "funding", "book"}
 MINUTE = {"time", "wealth", "mark", "position", "floating"}
@@ -49,6 +51,7 @@ class Order:
     remaining: Decimal
     fills: list[dict] = field(default_factory=list)
     terminal: dict | None = None
+    arrival: int | None = None
 
     @property
     def status(self) -> str:
@@ -60,6 +63,10 @@ class Order:
 @dataclass
 class Ledger:
     path: dict
+    orders: dict[str, Order] = field(default_factory=dict)
+    quotes: set[str] = field(default_factory=set)
+    plans: dict[str, dict] = field(default_factory=dict)
+    trades: dict[str, dict] = field(default_factory=dict)
     signals: dict[str, dict] = field(default_factory=dict)
     by_signal: dict[str, list[dict]] = field(default_factory=lambda: defaultdict(list))
     skipped: dict[str, dict] = field(default_factory=dict)
@@ -68,6 +75,7 @@ class Ledger:
     funding: Decimal = Decimal(0)
     position: Decimal = Decimal(0)
     average: Decimal = Decimal(0)
+    basis: Decimal = Decimal(0)
     gross: Decimal = Decimal(0)
     fees: Decimal = Decimal(0)
 
@@ -101,13 +109,17 @@ def _header(path: dict) -> None:
         isinstance(path["events"], list) and isinstance(path["minutes"], list),
         "账本须为有序列表",
     )
+    _window(path)
+
+
+def _window(path: dict) -> None:
     start, end = path["start"], path["end"]
     require(
         type(start) is int
         and type(end) is int
         and start < end
-        and start % 60000 == end % 60000 == 0
-        and len(path["minutes"]) * 60000 == end - start,
+        and start % MINUTE_MS == end % MINUTE_MS == 0
+        and len(path["minutes"]) * MINUTE_MS == end - start,
         "分钟点缺失或区间无效",
     )
 
@@ -134,6 +146,10 @@ def _fields(event: dict, seq: int, previous: int, end: int) -> None:
             and Decimal(event["atr"]) >= 0,
             "信号提前或缺少指标",
         )
+    _values(event)
+
+
+def _values(event: dict) -> None:
     for key, value in event.items():
         if key in CODES:
             require(re.fullmatch(CODES[key], value), "事件类型或标识不符")
@@ -143,129 +159,149 @@ def _fields(event: dict, seq: int, previous: int, end: int) -> None:
             _decimal(value)
 
 
-def _order(ledger: Ledger, orders: dict[str, Order], event: dict) -> None:
-    kind, key = event["kind"], event["order_id"]
-    if kind == "submit":
-        signal = event["signal_id"]
-        require(
-            key not in orders and signal in ledger.signals and Decimal(event["quantity"]) > 0,
-            "重复或缺少对应信号的委托",
-        )
-        order = orders[key] = Order(event, Decimal(event["quantity"]))
-        if event["leg"] == "entry":
-            require(
-                Decimal(event["price"]) > 0 and event["tier"] == len(ledger.entries[signal]) + 1,
-                "入场价格或档位不符",
-            )
-            ledger.entries[signal].append(order)
-        else:
-            ledger.exits.append(order)
+def _submit(ledger: Ledger, event: dict) -> None:
+    key, signal = event["order_id"], event["signal_id"]
+    quantity = Decimal(event["quantity"])
+    require(key not in ledger.orders and signal in ledger.signals and quantity > 0, "重复或缺少对应信号的委托")
+    order = ledger.orders[key] = Order(event, quantity)
+    if event["leg"] == "exit":
+        ledger.exits.append(order)
         return
-    order = orders[key]
-    original = order.submission
+    require(signal in ledger.plans, "提交前缺少入场计划")
+    entries = ledger.entries[signal]
+    require(Decimal(event["price"]) > 0 and event["tier"] == len(entries) + 1, "入场价格或档位不符")
+    entries.append(order)
+
+
+def _entry(ledger: Ledger, order: Order, event: dict) -> None:
+    if order.arrival is None:
+        raise Invalid("成交前缺少委托到达记录")
+    first = (order.arrival + MINUTE_MS - 1) // MINUTE_MS * MINUTE_MS + MINUTE_MS
+    ts = event["time"]
+    require(ts % MINUTE_MS == 0 and ts >= first, "成交未等待首根完整分钟线")
+    if ledger.path["arm"] == "B":
+        require(ts == first, "主动入场只能撮合一次")
+    require(not Decimal(event["gross"]), "入场不得确认已实现盈亏")
+    ledger.basis += Decimal(event["quantity"]) * Decimal(event["price"])
+    # The independent strategy accumulates cost before dividing at Decimal's default precision.
+    with localcontext() as ctx:
+        ctx.prec = 28
+        ledger.average = ledger.basis / abs(Decimal(event["after"]))
+    if "average" in event:
+        require(Decimal(event["average"]) == ledger.average, "成交均价与持仓成本不符")
+
+
+def _fill(ledger: Ledger, order: Order, event: dict) -> None:
+    quantity = Decimal(event["quantity"])
+    require("role" in event, "缺少成交角色")
     require(
-        all(event[k] == original[k] for k in ("signal_id", "leg", "tier", "action") if k in event),
-        "委托关联不符",
+        0 < quantity <= order.remaining and Decimal(event["price"]) > 0 and Decimal(event["fee"]) >= 0,
+        "成交数量、价格或费用不符",
     )
-    if kind == "update":
-        require(original["leg"] == "exit", "入场委托不可追价")
-        order.remaining = Decimal(event["quantity"]) - sum(Decimal(f["quantity"]) for f in order.fills)
-    if kind in ("cancel", "reject", "fill"):
+    original = order.submission
+    long = ledger.signals[original["signal_id"]]["direction"] == "long"
+    entry = original["leg"] == "entry"
+    change = quantity if long == entry else -quantity
+    require(
+        ledger.position == Decimal(event["before"]) and ledger.position + change == Decimal(event["after"]),
+        "成交前后仓位不符",
+    )
+    if entry:
+        _entry(ledger, order, event)
+    else:
+        require(quantity <= abs(ledger.position) and change * ledger.position < 0, "退出数量超过实际持仓")
+        ledger.basis -= ledger.basis * quantity / abs(ledger.position)
+    order.remaining -= quantity
+    order.fills.append(event)
+    ledger.position += change
+    ledger.fees += Decimal(event["fee"])
+    ledger.gross += Decimal(event["gross"])
+
+
+def _update(order: Order, event: dict) -> None:
+    require(order.submission["leg"] == "exit" and order.status == "pending", "仅未结退出委托可更新")
+    order.remaining = Decimal(event["quantity"]) - sum(Decimal(f["quantity"]) for f in order.fills)
+    require(order.remaining >= 0, "更新数量低于已成交量")
+
+
+def _order(ledger: Ledger, event: dict) -> None:
+    kind = event["kind"]
+    order = ledger.orders[event["order_id"]]
+    original = order.submission
+    require(all(event[k] == original[k] for k in ("signal_id", "leg", "tier", "action") if k in event), "委托关联不符")
+    if kind == "arrive":
+        require(order.arrival is None, "重复委托到达记录")
+        order.arrival = event["time"]
+    elif kind == "update":
+        _update(order, event)
+    elif kind in ("cancel", "reject", "fill"):
         require(order.status == "pending", "已结束的委托不可再成交或撤余")
-    if kind == "cancel":
-        require(Decimal(event["quantity"]) == order.remaining, "撤余数量不符")
-    if kind in ("cancel", "reject"):
-        order.terminal = event
+        if kind == "fill":
+            _fill(ledger, order, event)
+        else:
+            if kind == "cancel":
+                require(Decimal(event["quantity"]) == order.remaining, "撤余数量不符")
+            order.terminal = event
+
+
+def _quote(ledger: Ledger, event: dict, key: str) -> None:
+    require(
+        key in ledger.signals and key not in ledger.quotes and 0 < Decimal(event["bid"]) < Decimal(event["ask"]),
+        "报价或信号不符",
+    )
+    ledger.quotes.add(key)
+
+
+def _decision(ledger: Ledger, event: dict, key: str) -> None:
+    kind = event["kind"]
+    if kind == "signal":
+        require(
+            key == f'{ledger.path["instrument"]}:{event["direction"]}:{event["time"]}' and key not in ledger.signals,
+            "信号标识无效或重复",
+        )
+        ledger.signals[key] = event
+    elif kind == "quote":
+        _quote(ledger, event, key)
+    elif kind == "skip":
+        require(key in ledger.signals and key not in ledger.skipped and event["reason"], "缺少跳过原因或对应信号")
+        ledger.skipped[key] = event
+    else:
+        require(
+            key in ledger.quotes
+            and key not in ledger.plans
+            and Decimal(event["budget"]) == Decimal(ledger.path["budget"]),
+            "入场预算或计划不符",
+        )
+        ledger.plans[key] = event
+
+
+def _apply(ledger: Ledger, event: dict) -> None:
+    kind = event["kind"]
     if kind == "fill":
-        quantity = Decimal(event["quantity"])
-        require(
-            0 < quantity <= order.remaining
-            and Decimal(event["price"]) > 0
-            and event["role"] in ("maker", "taker")
-            and Decimal(event["fee"]) >= 0,
-            "成交数量、角色或费用不符",
-        )
-        long = ledger.signals[original["signal_id"]]["direction"] == "long"
-        change = quantity if long == (original["leg"] == "entry") else -quantity
-        require(
-            ledger.position == Decimal(event["before"]) and ledger.position + change == Decimal(event["after"]),
-            "成交前后仓位不符",
-        )
-        if original["leg"] == "entry":
-            basis = ledger.average * abs(ledger.position) + quantity * Decimal(event["price"])
-            ledger.average = Decimal(event["average"]) if "average" in event else basis / abs(ledger.position + change)
-        order.remaining -= quantity
-        order.fills.append(event)
-        ledger.position += change
-        ledger.fees += Decimal(event["fee"])
-        ledger.gross += Decimal(event["gross"])
+        trade = event["trade_id"]
+        prior = ledger.trades.setdefault(trade, event)
+        if prior is not event:
+            require(dict(prior, sequence=event["sequence"]) == event, "重复成交内容冲突")
+            return
+    key = event.get("signal_id", "")
+    if key:
+        ledger.by_signal[key].append(event)
+    if kind in ("signal", "quote", "skip", "plan"):
+        _decision(ledger, event, key)
+    elif kind == "submit":
+        _submit(ledger, event)
+    elif "order_id" in FIELDS[kind]:
+        _order(ledger, event)
 
 
-def _events(ledger: Ledger):
-    path = ledger.path
-    previous = path["start"] + 1
-    orders: dict[str, Order] = {}
-    fills: dict[str, dict] = {}
-    plans: dict[str, dict] = {}
-    quoted: set[str] = set()
-    for seq, event in enumerate(path["events"], 1):
-        _fields(event, seq, previous, path["end"])
-        # Pause before applying this event. The caller advances only through the
-        # current minute close, preserving sequence within a shared timestamp.
-        yield event
-        previous = event["time"]
-        kind = event["kind"]
-        key = event.get("signal_id", "")
-        if key:
-            ledger.by_signal[key].append(event)
-        if kind == "signal":
-            require(
-                key == f'{path["instrument"]}:{event["direction"]}:{previous}' and key not in ledger.signals,
-                "信号标识无效或重复",
-            )
-            ledger.signals[key] = event
-        elif kind == "quote":
-            require(
-                key in ledger.signals and key not in quoted and 0 < Decimal(event["bid"]) < Decimal(event["ask"]),
-                "报价或信号不符",
-            )
-            quoted.add(key)
-        elif kind == "skip":
-            require(
-                key in ledger.signals and key not in ledger.skipped and event["reason"],
-                "缺少跳过原因或对应信号",
-            )
-            ledger.skipped[key] = event
-        elif kind == "plan":
-            require(
-                key in quoted and key not in plans and Decimal(event["budget"]) == Decimal(path["budget"]),
-                "入场预算或计划不符",
-            )
-            plans[key] = event
-        elif "order_id" in FIELDS[kind]:
-            if kind == "fill":
-                trade = event["trade_id"]
-                if trade in fills:
-                    require(dict(fills[trade], sequence=seq) == event, "重复成交内容冲突")
-                    continue
-                fills[trade] = event
-            _order(ledger, orders, event)
-        elif kind == "funding":
-            amount = (-ledger.position * Decimal(event["mark"]) * Decimal(event["rate"])).quantize(
-                Decimal("1e-8"), rounding=ROUND_HALF_EVEN
-            )
-            require(
-                Decimal(event["amount"]) == amount and Decimal(event["position"]) == ledger.position,
-                "资金费或结算仓位不符",
-            )
-            ledger.funding += amount
+def _complete(ledger: Ledger) -> None:
     for key in ledger.signals:
         entries = ledger.entries[key]
         require(entries or key in ledger.skipped, "信号缺少提交或跳过决定")
         if entries:
-            plan = plans[key]
+            plan = ledger.plans[key]
             require(
-                key not in ledger.skipped and len(entries) == plan["tiers"] <= (3 if path["arm"] == "A" else 1),
+                key not in ledger.skipped and len(entries) == plan["tiers"] <= (3 if ledger.path["arm"] == "A" else 1),
                 "入场档数不符",
             )
             used = sum(Decimal(o.submission["price"]) * Decimal(o.submission["quantity"]) for o in entries)
@@ -275,41 +311,74 @@ def _events(ledger: Ledger):
             )
 
 
+def _settle(ledger: Ledger, event: dict, row: dict) -> None:
+    require(
+        event["time"] == row["time"]
+        and row["time"] % SETTLEMENT_MS == 0
+        and Decimal(event["mark"]) == Decimal(row["mark"]),
+        "资金费结算时点或标记价不符",
+    )
+    amount = (-ledger.position * Decimal(event["mark"]) * Decimal(event["rate"])).quantize(
+        Decimal("1e-8"), rounding=ROUND_HALF_EVEN
+    )
+    require(
+        Decimal(event["amount"]) == amount and Decimal(event["position"]) == ledger.position, "资金费或结算仓位不符"
+    )
+    ledger.funding += amount
+
+
+def _minute(ledger: Ledger, row: dict, events: list[dict]) -> None:
+    # At a shared timestamp settlement precedes any fills, including a final exit.
+    ts = row["time"]
+    pending = ts % SETTLEMENT_MS == 0
+    for event in events:
+        if event["kind"] == "funding":
+            require(pending and ledger.position, "重复或空仓资金费结算")
+            _settle(ledger, event, row)
+            pending = False
+        else:
+            if event["kind"] == "fill" and event["time"] == ts and pending:
+                require(not ledger.position, "成交前缺少资金费结算")
+                pending = False
+            _apply(ledger, event)
+    if pending:
+        require(not ledger.position, "持仓缺少资金费结算")
+
+
 def _audit(path: dict) -> Ledger:
     _header(path)
     ledger = Ledger(path)
-    events = _events(ledger)
+    events = iter(path["events"])
     event = next(events, None)
+    seq = 0
+    previous = path["start"] + 1
     capital = Decimal(path["capital"])
     for i, row in enumerate(path["minutes"], 1):
-        ts = path["start"] + i * 60000
-        require(
-            row.keys() == MINUTE and row["time"] == ts and _decimal(row["mark"]) > 0,
-            "分钟字段缺失、乱序或未脱敏",
-        )
-        settled = False
-        prior_position = ledger.position
-        while event and event["time"] <= ts:
-            if event["kind"] == "funding":
-                require(
-                    not settled
-                    and event["time"] == ts
-                    and ts % 28_800_000 == 0
-                    and Decimal(event["mark"]) == Decimal(row["mark"]),
-                    "资金费重复或结算标记价不符",
-                )
-                settled = True
+        ts = path["start"] + i * MINUTE_MS
+        require(row.keys() == MINUTE and row["time"] == ts and _decimal(row["mark"]) > 0, "分钟字段缺失、乱序或未脱敏")
+        batch = []
+        while event is not None and event["time"] <= ts:
+            seq += 1
+            _fields(event, seq, previous, path["end"])
+            previous = event["time"]
+            batch.append(event)
             event = next(events, None)
+        _minute(ledger, row, batch)
         require(_decimal(row["position"]) == ledger.position, "分钟持仓不符")
-        if ts % 28_800_000 == 0 and prior_position and ledger.position:
-            require(settled, "持仓缺少资金费结算")
         floating = (ledger.position * (Decimal(row["mark"]) - ledger.average)).quantize(
             Decimal("1e-16"), rounding=ROUND_HALF_EVEN
         )
         require(_decimal(row["floating"]) == floating, "标记估值与浮盈不符")
         diff = _decimal(row["wealth"]) - (capital + ledger.gross + floating - ledger.fees + ledger.funding)
         require(not diff, f"分钟 {ts} 财富对账差额 {number(diff)}")
-    end = path["closing"]
+    require(seq == len(path["events"]), "事件超出开发区间")
+    _complete(ledger)
+    _closing(ledger, row)
+    return ledger
+
+
+def _closing(ledger: Ledger, row: dict) -> None:
+    end = ledger.path["closing"]
     require(
         end.keys() == CLOSING
         and _decimal(end["gross"]) == ledger.gross
@@ -322,7 +391,6 @@ def _audit(path: dict) -> Ledger:
         not diff and not _decimal(end["difference"]),
         f'期末财富对账差额 {number(diff or _decimal(end["difference"]))}',
     )
-    return ledger
 
 
 def inspect(path: dict) -> Ledger:

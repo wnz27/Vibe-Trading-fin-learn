@@ -462,3 +462,85 @@ def test_both_arms_complete_hold_across_midnight_then_exit(side: str) -> None:
     path["minutes"][-1]["wealth"] = path["closing"]["wealth"] = str(Decimal(held) - Decimal("1.2"))
     with pytest.raises(ValueError, match="资金费"):
         verify(path)
+
+
+@pytest.mark.parametrize("fault", ["plan_after_submit", "missing_arrival", "partial_minute", "wrong_average"])
+def test_matching_rejects_impossible_entry_even_if_minute_wealth_balances(fault: str) -> None:
+    path = _path("B")
+    events = path["events"]
+    if fault == "plan_after_submit":
+        events[2], events[3] = events[3], events[2]
+    elif fault == "missing_arrival":
+        events[:] = [e for e in events if e["kind"] != "arrive"]
+    elif fault == "partial_minute":
+        events[-3]["time"] -= 1
+    else:
+        events[-3]["average"] = "99"
+        events[-2]["average"] = "101"
+    for i, event in enumerate(events, 1):
+        event["sequence"] = i
+    with pytest.raises(ValueError):
+        compare(_path("A"), path)
+
+
+def test_funding_is_due_before_exit_at_same_settlement_instant() -> None:
+    path = _path("B")
+    events = path["events"]
+    # Complete exit exactly at the right endpoint. Wealth balances only if the debit is omitted.
+    events.pop()
+    events.append(
+        dict(
+            sequence=len(events) + 1,
+            kind="submit",
+            time=END - 2 * MINUTE,
+            signal_id=SIGNAL,
+            order_id="o2",
+            leg="exit",
+            quantity="30",
+        )
+    )
+    events.append(
+        dict(
+            sequence=len(events) + 1,
+            kind="fill",
+            time=END,
+            signal_id=SIGNAL,
+            order_id="o2",
+            trade_id="t3",
+            leg="exit",
+            role="taker",
+            quantity="30",
+            price="100",
+            before="30",
+            after="0",
+            fee="1.2",
+            gross="-30",
+        )
+    )
+    path["closing"].update(gross="-30", wealth="49967.588", position="0", floating="0")
+    path["minutes"][-1].update(wealth="49967.588", position="0", floating="0")
+    with pytest.raises(ValueError, match="资金费"):
+        compare(_path("A"), path)
+
+
+def test_fee_threshold_is_strict_and_a_one_sided_zero_has_no_fee_denominator() -> None:
+    assert compare(_flat("A", "none"), _flat("B", "none"))["reasons"] == ["无配对样本"]
+    assert compare(_flat("A", "reject"), _flat("B", "reject"))["reasons"] == ["缺少入场成交金额"]
+    assert compare(_path("A"), _flat("B", "reject"))["verdict"] == "证据不足"
+    path = _path("B")
+    # Charge 1.4 per ten thousand, exactly equal to A, at a different notional.
+    for fill in (e for e in path["events"] if e["kind"] == "fill"):
+        fill["fee"] = "0.16968" if fill["quantity"] == "12" else "0.25452"
+    for point in path["minutes"][2:]:
+        point["wealth"] = "49969.2758" if point["time"] == END else "49969.5758"
+    path["closing"]["wealth"] = "49969.2758"
+    assert compare(_path("A"), path)["reasons"] == ["A 的目标数量完成率低于 B", "A 的每万元入场手续费未低于 B"]
+
+
+def test_entry_fill_requires_reported_role() -> None:
+    from src.experiments.metrics import verify
+
+    path = _path("B")
+    path["events"][-3].pop("role")
+    with pytest.raises(ValueError):
+        verify(path)
