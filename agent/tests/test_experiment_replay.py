@@ -71,3 +71,19 @@ def test_missing_row_reports_presence_without_copying_ledger_contents() -> None:
         original=True,
         replay=False,
     )
+
+
+def test_freeze_and_closing_divergences_have_distinct_times() -> None:
+    from src.experiments.metrics import difference
+
+    path = dict(events=[], minutes=[], closing={"gross": "5"}, start=1, end=2, freeze_id="one")
+    original = dict(paths={"BTC-A": path}, comparisons={})
+    changed = dict(path, closing={"gross": "6"}, freeze_id="two")
+    replay = dict(paths={"BTC-A": changed}, comparisons={})
+    assert difference(original, replay) == dict(
+        path_id="BTC-A", time=1, sequence=None, field="freeze_id", original="one", replay="two"
+    )
+    changed["freeze_id"] = "one"
+    assert difference(original, replay) == dict(
+        path_id="BTC-A", time=2, sequence=None, field="closing.gross", original="5", replay="6"
+    )

@@ -76,6 +76,7 @@ class Ledger:
     position: Decimal = Decimal(0)
     average: Decimal = Decimal(0)
     basis: Decimal = Decimal(0)
+    realized: Decimal = Decimal(0)
     gross: Decimal = Decimal(0)
     fees: Decimal = Decimal(0)
 
@@ -183,12 +184,25 @@ def _entry(ledger: Ledger, order: Order, event: dict) -> None:
         require(ts == first, "主动入场只能撮合一次")
     require(not Decimal(event["gross"]), "入场不得确认已实现盈亏")
     ledger.basis += Decimal(event["quantity"]) * Decimal(event["price"])
-    # The independent strategy accumulates cost before dividing at Decimal's default precision.
-    with localcontext() as ctx:
-        ctx.prec = 28
-        ledger.average = ledger.basis / abs(Decimal(event["after"]))
-    if "average" in event:
-        require(Decimal(event["average"]) == ledger.average, "成交均价与持仓成本不符")
+    ledger.average = ledger.basis / abs(Decimal(event["after"]))
+
+
+def _exit(ledger: Ledger, event: dict, change: Decimal) -> None:
+    quantity, held = abs(change), abs(ledger.position)
+    require(quantity <= held and change.is_signed() != ledger.position.is_signed(), "退出数量超过实际持仓")
+    closing = quantity == held
+    cost = ledger.basis if closing else ledger.basis * quantity / held
+    ledger.basis -= cost
+    prior = _money(ledger.realized)
+    gain = Decimal(event["price"]) * quantity - cost
+    ledger.realized += -gain if ledger.position.is_signed() else gain
+    require(Decimal(event["gross"]) == _money(ledger.realized) - prior, "退出已实现盈亏与持仓成本不符")
+    if closing:
+        ledger.realized = Decimal()
+
+
+def _money(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("1e-16"), rounding=ROUND_HALF_EVEN)
 
 
 def _fill(ledger: Ledger, order: Order, event: dict) -> None:
@@ -206,11 +220,15 @@ def _fill(ledger: Ledger, order: Order, event: dict) -> None:
         ledger.position == Decimal(event["before"]) and ledger.position + change == Decimal(event["after"]),
         "成交前后仓位不符",
     )
-    if entry:
-        _entry(ledger, order, event)
-    else:
-        require(quantity <= abs(ledger.position) and change * ledger.position < 0, "退出数量超过实际持仓")
-        ledger.basis -= ledger.basis * quantity / abs(ledger.position)
+    # Match v2's cost allocation precision. Only round cumulative realized P&L.
+    with localcontext() as ctx:
+        ctx.prec = 28
+        if entry:
+            _entry(ledger, order, event)
+        else:
+            _exit(ledger, event, change)
+    if "average" in event:
+        require(Decimal(event["average"]) == ledger.average, "成交均价与持仓成本不符")
     order.remaining -= quantity
     order.fills.append(event)
     ledger.position += change
@@ -256,7 +274,7 @@ def _decision(ledger: Ledger, event: dict, key: str) -> None:
     kind = event["kind"]
     if kind == "signal":
         require(
-            key == f'{ledger.path["instrument"]}:{event["direction"]}:{event["time"]}' and key not in ledger.signals,
+            key == f"{ledger.path['instrument']}:{event['direction']}:{event['time']}" and key not in ledger.signals,
             "信号标识无效或重复",
         )
         ledger.signals[key] = event
@@ -365,9 +383,7 @@ def _audit(path: dict) -> Ledger:
             event = next(events, None)
         _minute(ledger, row, batch)
         require(_decimal(row["position"]) == ledger.position, "分钟持仓不符")
-        floating = (ledger.position * (Decimal(row["mark"]) - ledger.average)).quantize(
-            Decimal("1e-16"), rounding=ROUND_HALF_EVEN
-        )
+        floating = _money(ledger.position * (Decimal(row["mark"]) - ledger.average))
         require(_decimal(row["floating"]) == floating, "标记估值与浮盈不符")
         diff = _decimal(row["wealth"]) - (capital + ledger.gross + floating - ledger.fees + ledger.funding)
         require(not diff, f"分钟 {ts} 财富对账差额 {number(diff)}")
@@ -389,7 +405,7 @@ def _closing(ledger: Ledger, row: dict) -> None:
     diff = _decimal(end["wealth"]) - Decimal(row["wealth"])
     require(
         not diff and not _decimal(end["difference"]),
-        f'期末财富对账差额 {number(diff or _decimal(end["difference"]))}',
+        f"期末财富对账差额 {number(diff or _decimal(end['difference']))}",
     )
 
 

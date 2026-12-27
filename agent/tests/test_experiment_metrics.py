@@ -316,6 +316,7 @@ def test_verify_rejects_private_or_broken_ledgers_and_disagreed_candidates() -> 
         lambda a: a["minutes"][-1].update(mark=None),
         lambda a: a["events"][-1].update(amount="0.16"),
         lambda a: a["events"][10].update(order_id="o3"),
+        lambda a: a["events"][9].pop("trade_id"),
         lambda a: a["events"][9].update(role="unknown"),
         lambda a: a["events"][9].update(before="1"),
         lambda a: a["events"][9].update(fee="0"),
@@ -589,3 +590,111 @@ def test_missing_and_relinked_rows_show_only_public_values() -> None:
     replay["comparisons"]["BTC"] = {}
     assert difference(original, replay)["original"] is True
     assert difference(replay, original)["original"] is False
+
+
+def test_arrival_on_minute_boundary_and_ioc_fills_use_one_bar() -> None:
+    from src.experiments.metrics import verify
+
+    path = _path("B")
+    path["events"][4]["time"] = CONFIRM + MINUTE
+    for fill in path["events"][5:7]:
+        fill["average"] = "101"
+    verify(path)
+    path["events"][6]["time"] += MINUTE
+    path["minutes"][2].update(wealth="49987.5152", position="12", floating="-12")
+    with pytest.raises(ValueError, match="主动入场只能撮合一次"):
+        verify(path)
+
+    passive = _path("A")
+    for arrival in passive["events"][6:9]:
+        arrival["time"] += MINUTE
+    with pytest.raises(ValueError, match="完整分钟线"):
+        verify(passive)
+
+
+def test_opening_at_settlement_instant_does_not_pay_the_previous_interval() -> None:
+    from src.experiments.metrics import verify
+
+    path = _path("B")
+    path["events"].pop()
+    shift = END - CONFIRM - 2 * MINUTE
+    path["start"] += shift
+    for event in path["events"]:
+        event["time"] += shift
+        event["signal_id"] = f"{SYMBOL}:long:{CONFIRM + shift}"
+    path["minutes"] = path["minutes"][:3]
+    for row in path["minutes"]:
+        row["time"] += shift
+    path["closing"]["wealth"] = path["minutes"][-1]["wealth"]
+    verify(path)
+    flat = _flat("A", "none")
+    flat["events"] = [dict(_path("A")["events"][-1], sequence=1, position="0", amount="0")]
+    with pytest.raises(ValueError, match="空仓资金费"):
+        verify(flat)
+
+
+def test_partial_exits_cannot_move_realized_profit_between_fills() -> None:
+    from src.experiments.metrics import verify
+
+    path = _path("B")
+    events = path["events"]
+    events.append(dict(kind="submit", time=END + 1, signal_id=SIGNAL, order_id="o2", leg="exit", quantity="30"))
+    exit_fill = dict(
+        kind="fill", time=END + MINUTE, signal_id=SIGNAL, order_id="o2", leg="exit", role="taker", average="101"
+    )
+    events.extend(
+        [
+            dict(exit_fill, trade_id="t3", price="100", quantity="10", before="30", after="20", gross="-10", fee="0.4"),
+            dict(exit_fill, trade_id="t4", price="102", quantity="20", before="20", after="0", gross="20", fee="0.816"),
+        ]
+    )
+    for seq, event in enumerate(events, 1):
+        event["sequence"] = seq
+    path["end"] += MINUTE
+    path["minutes"].append(dict(time=path["end"], wealth="50007.272", position="0", floating="0", mark="102"))
+    path["closing"].update(wealth="50007.272", gross="10", position="0", floating="0")
+    verify(path)
+    events[-2]["gross"], events[-1]["gross"] = "-9", "19"
+    with pytest.raises(ValueError, match="已实现盈亏"):
+        verify(path)
+
+
+def test_partial_exits_round_cumulative_profit_and_reject_reversal() -> None:
+    from src.experiments.metrics import verify
+
+    path = _path("A")
+    events = path["events"]
+    events.pop()  # Flat immediately before settlement.
+    events[-3].update(quantity="5", after="15", fee="0.0693")
+    events[-2]["quantity"] = "5"
+    # Cost 1,495 across 15 units. Three equal exits must sum to exactly 5.
+    for row in path["minutes"][2:-1]:
+        row.update(position="15", floating="5", wealth="50004.7907")
+    path["closing"].update(position="0", floating="0", gross="5", wealth="50004.1907")
+    path["minutes"][-1].update(position="0", floating="0", wealth="50004.1907")
+    events.append(dict(kind="submit", time=END - MINUTE, signal_id=SIGNAL, leg="exit", order_id="o4", quantity="15"))
+    for i, last_digit in enumerate("767"):
+        events.append(
+            dict(
+                kind="fill",
+                time=END - 1,
+                signal_id=SIGNAL,
+                leg="exit",
+                order_id="o4",
+                trade_id=f"t{i + 4}",
+                role="taker",
+                quantity="5",
+                price="100",
+                fee="0.2",
+                before=str(15 - i * 5),
+                after=str(10 - i * 5),
+                gross="1.666666666666666" + last_digit,
+            )
+        )
+    for seq, event in enumerate(events, 1):
+        event["sequence"] = seq
+    verify(path)
+    events[-4]["quantity"] = "16"
+    events[-1].update(quantity="6", after="-1")
+    with pytest.raises(ValueError, match="退出数量"):
+        verify(path)
