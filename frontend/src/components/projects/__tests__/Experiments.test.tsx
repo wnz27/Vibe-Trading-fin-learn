@@ -442,3 +442,54 @@ it("opens the exact original report from a shared snapshot even when its reprodu
   expect(panel.getByText("Original report")).toBeVisible();
   expect(reads).toEqual([base + "/experiments/exp?revision=1&run_id=old"]);
 });
+
+it("refreshes the selected history status when a background run has finished", async () => {
+  const panel = await open(() => original, [{ ...original, status: "running" }]);
+  const history = await panel.findByLabelText("Plans and runs");
+  fireEvent.change(history, { target: { value: "exp/1/old" } });
+  expect(await panel.findByText("Original report")).toBeInTheDocument();
+  expect(within(history).getByRole("option", { selected: true })).toHaveTextContent("complete");
+});
+
+it("pins polling to the opened run and updates the report and history together", async () => {
+  const pending = { ...draft, run_id: "old", status: "running" };
+  let reads = 0;
+  const panel = await open((url, body) => {
+    expect(body).toBeUndefined();
+    expect(url.searchParams.get("run_id")).toBe("old");
+    return ++reads === 1 ? pending : original;
+  }, [pending]);
+  const history = await panel.findByLabelText("Plans and runs");
+  fireEvent.change(history, { target: { value: "exp/1/old" } });
+  expect(await panel.findByText("Original report", {}, { timeout: 4000 })).toBeInTheDocument();
+  expect(within(history).getByRole("option", { selected: true })).toHaveTextContent("complete");
+  expect(reads).toBe(2);
+});
+
+it("hides results returned for a different run", async () => {
+  const panel = await open(() => ({ ...original, run_id: "other" }), [original]);
+  fireEvent.change(await panel.findByLabelText("Plans and runs"), { target: { value: "exp/1/old" } });
+  expect(await panel.findByRole("alert")).toBeVisible();
+  expect(panel.queryByText("Original report")).toBeNull();
+});
+
+it("shows the source window, changed snapshot and exact citation selected for analysis", async () => {
+  const source = { ...range, filed_reference: "review-r1", origin: "before", snapshot_id: "after", cutoff: range.end };
+  const cited = { ...plan.evidence.against[0], revision_id: "note_2_r1", line: 2, after_cutoff: true };
+  const evidence = { ...plan.evidence, against: [cited, { ...cited, line: 3 }], selected: [cited], unknown: ["No mark"] };
+  const panel = await open(() => ({ ...draft, plan: { ...plan, source, evidence } }), [draft]);
+  fireEvent.change(await panel.findByLabelText("Plans and runs"), { target: { value: "exp/1/" } });
+  expect(await panel.findByText(/review-r1.*after.*Original snapshot.*before/)).toBeVisible();
+  expect(panel.getByText(/Selected for analysis/).parentElement).toHaveTextContent("L2");
+  expect(panel.getAllByText(/Available after the cutoff/)).toHaveLength(2);
+  expect(panel.getByText(/No mark/)).toBeVisible();
+});
+
+it("reports a changed fingerprint instead of leaving a run stuck on old progress", async () => {
+  const pending = { ...draft, run_id: "old", status: "running" };
+  let reads = 0;
+  const panel = await open(() => ++reads === 1 ? pending : { ...original, fingerprint: "changed" }, [pending]);
+  fireEvent.change(await panel.findByLabelText("Plans and runs"), { target: { value: "exp/1/old" } });
+  expect(await panel.findByRole("alert", {}, { timeout: 3500 })).toBeVisible();
+  expect(panel.queryByText("Original report")).toBeNull();
+});

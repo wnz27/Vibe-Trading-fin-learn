@@ -35,28 +35,78 @@ function Events({ path, open, rows }: { path: Path; open: Open; rows: EventRow[]
   </div>;
 }
 
-function Table({ base, scope, result, paths, open }: {
-  base: string; scope: "whole" | "paired"; result: Comparison; paths: Path[]; open: Open;
-}) {
-  const { t } = useTranslation("experiments");
-  const [prefix, select] = useState("");
-  const [selected, drill] = useState<{ path: Path; metric: string }>();
-  const table = result[scope];
-  const name = base + " · " + t(scope);
-  const label = (key: string) => t(aliases[key] ?? key, { defaultValue: key });
+type Drill = { path: Path; metric: string };
+type Scope = "whole" | "paired";
+
+function matchesEntry(event: EventRow, prefix: string, metric: string) {
+  if (event.leg && event.leg !== (prefix === "exit_" ? "exit" : "entry")) return false;
+  if (prefix.startsWith("tier") && prefix !== "tier" + event.tier + "_") return false;
+  return !["maker", "taker"].includes(metric) || metric === event.role;
+}
+
+function metricEvents(selected: Drill, prefix: string, scope: Scope, result: Comparison) {
   const included = new Set(result.included);
   const trades = new Set<string>();
-  const rows = selected?.path.events.filter(event => {
+  return selected.path.events.filter(event => {
     if (!related[selected.metric].includes(event.kind)) return false;
     if (event.kind === "fill" && event.trade_id) {
       if (trades.has(event.trade_id)) return false;
       trades.add(event.trade_id);
     }
     if (scope === "paired" && (!event.signal_id || !included.has(event.signal_id))) return false;
-    if (event.leg && event.leg !== (prefix === "exit_" ? "exit" : "entry")) return false;
-    if (prefix.startsWith("tier") && prefix !== "tier" + event.tier + "_") return false;
-    return !["maker", "taker"].includes(selected.metric) || selected.metric === event.role;
+    return matchesEntry(event, prefix, selected.metric);
   });
+}
+
+type MetricProps = {
+  base: string; table: Comparison[Scope]; paths: Path[]; prefix: string; metric: string;
+  drill: (item: Drill) => void;
+};
+
+function metricSuffix(metric: string, side: string, point: string) {
+  if (!["fill_rate", "completion"].includes(metric)) return "";
+  return side === "delta" ? " " + point : "%";
+}
+
+function MetricCell({ table, paths, prefix, metric, drill, side, label }: MetricProps & {
+  side: "A" | "B" | "delta"; label: string;
+}) {
+  const { t } = useTranslation("experiments");
+  const n = table[side][prefix + metric];
+  if (prefix.startsWith("tier") && side !== "A") return <td>—</td>;
+  if (n == null) return <td>{t(n === null ? "noSample" : "gap")}</td>;
+  const suffix = metricSuffix(metric, side, t("point"));
+  const text = String(n).replace(/(\.\d{6})\d+$/, "$1…") + suffix;
+  const path = paths.find(p => p?.arm === side);
+  return <td title={String(n)} className="font-mono">
+    {path && related[metric] ? <button className="text-primary hover:underline"
+      aria-label={[side, label, text].join(" · ")} onClick={() => drill({ path, metric })}>{text}</button> : text}
+  </td>;
+}
+
+function MetricRow(props: MetricProps) {
+  const { t } = useTranslation("experiments");
+  const { table, prefix, metric, base } = props;
+  if (!((prefix + metric) in table.A)) return null;
+  const label = t(aliases[metric] ?? metric, { defaultValue: metric });
+  const unit = units.has(metric) ? base : money.has(metric) ? "USDT" : metric === "vwap" ? "USDT/" + base : "";
+  const highlight = ["completion", "fee_per_10000"].includes(metric);
+  return <tr data-metric={metric} className={`border-t ${highlight ? "bg-primary/5" : ""}`}>
+    <th scope="row" className="text-start font-normal">{label} {unit}</th>
+    {(["A", "B", "delta"] as const).map(side => <MetricCell key={side} {...props} label={label} side={side} />)}
+  </tr>;
+}
+
+function Table({ base, scope, result, paths, open }: {
+  base: string; scope: Scope; result: Comparison; paths: Path[]; open: Open;
+}) {
+  const { t } = useTranslation("experiments");
+  const [prefix, select] = useState("");
+  const [selected, drill] = useState<Drill>();
+  const table = result[scope];
+  const name = base + " · " + t(scope);
+  const label = (key: string) => t(aliases[key] ?? key, { defaultValue: key });
+  const rows = selected && metricEvents(selected, prefix, scope, result);
   return <div className="min-w-0">
     <div className="mb-2 flex items-center justify-between gap-2">
       <strong>{t(scope)}</strong>
@@ -74,26 +124,8 @@ function Table({ base, scope, result, paths, open }: {
         <thead className="sticky top-0 bg-muted"><tr>
           <th className="text-start">{t("metric")}</th><th>A</th><th>B</th><th>A − B</th>
         </tr></thead>
-        <tbody>{metrics.map(key => {
-          const code = prefix + key;
-          if (!(code in table.A)) return null;
-          const ratio = key === "fill_rate" || key === "completion";
-          const unit = units.has(key) ? base : money.has(key) ? "USDT" : key === "vwap" ? "USDT/" + base : "";
-          return <tr key={key} data-metric={key} className={`border-t ${["completion", "fee_per_10000"].includes(key) ? "bg-primary/5" : ""}`}>
-            <th scope="row" className="text-start font-normal">{label(key)} {unit}</th>
-            {(["A", "B", "delta"] as const).map(side => {
-              const n = table[side][code];
-              const suffix = ratio ? side === "delta" ? " " + t("point") : "%" : "";
-              const text = prefix.startsWith("tier") && side !== "A" ? "—" : n === undefined ? t("gap")
-                : n === null ? t("noSample") : String(n).replace(/(\.\d{6})\d+$/, "$1…") + suffix;
-              const path = paths.find(p => p?.arm === side);
-              return <td key={side} title={n == null ? undefined : String(n)} className="font-mono">
-                {path && related[key] && n != null ? <button className="text-primary hover:underline"
-                  aria-label={[side, label(key), text].join(" · ")} onClick={() => drill({ path, metric: key })}>{text}</button> : text}
-              </td>;
-            })}
-          </tr>;
-        })}</tbody>
+        <tbody>{metrics.map(metric => <MetricRow key={metric} metric={metric} base={base} paths={paths}
+          table={table} prefix={prefix} drill={drill} />)}</tbody>
       </table>
     </div>
     {selected && rows && <section className="mt-2 space-y-2 text-xs"
