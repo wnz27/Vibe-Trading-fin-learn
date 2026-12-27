@@ -103,7 +103,7 @@ def test_missing_midnight_quote_waits_only_for_unfiltered_signal(tmp_path, monke
         for bar in bars[1260 + 60 * i:1320 + 60 * i]:
             bar[1:] = prices
     rates = [[begin + i * 8 * okx.HOUR, "0"] for i in range(4)]
-    monkeypatch.setattr(okx, "snapshot", lambda *args: dict(warmup=warmup, trades=bars, funding=rates))
+    monkeypatch.setattr(okx, "snapshot", lambda *args, **kw: dict(warmup=warmup, trades=bars, funding=rates))
     monkeypatch.setattr(okx_books, "history", lambda d, **kw: {str(begin): [begin + 1, "99", "100", "OKX"]})
     with pytest.raises(Invalid, match=str(end)):
         okx_daily._prepare(tmp_path, day, day)

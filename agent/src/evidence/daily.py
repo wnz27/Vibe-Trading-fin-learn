@@ -26,6 +26,25 @@ from src.nautilus_daily.contract import (
 )
 
 
+def _rows(day: Record, key: str, period: int) -> Iterator[Record]:
+    bars = day[key]
+    mark = key == "marks"
+    raw = [None] * len(bars) if mark else day["contracts"][key]
+    available = day.get("available_at", {}).get(key, [None] * len(bars))
+    for (stamp, o, high, low, close, volume), qty, at in zip(bars, raw, available, strict=True):
+        yield dict(
+            time=stamp - period,
+            open=o,
+            high=high,
+            low=low,
+            close=close,
+            raw_volume=qty,
+            volume=None if mark else volume,
+            confirmed=True,
+            available_at=at,
+        )
+
+
 def market_streams(days: list[Record]) -> Iterator[tuple[str, Record, list[Record]]]:
     """Restore opening timestamps from the original P1 close-stamped observations."""
     first = date.fromisoformat(days[0]["day"])
@@ -43,23 +62,7 @@ def market_streams(days: list[Record]) -> Iterator[tuple[str, Record, list[Recor
             adjustment="na",
             source="OKX",
         )
-        rows = []
-        for day in days:
-            bars = day[key]
-            raw = [None] * len(bars) if mark else day["contracts"][key]
-            for (stamp, o, high, low, close, volume), qty in zip(bars, raw, strict=True):
-                rows.append(
-                    dict(
-                        time=stamp - period,
-                        open=o,
-                        high=high,
-                        low=low,
-                        close=close,
-                        raw_volume=qty,
-                        volume=None if mark else volume,
-                        confirmed=True,
-                    )
-                )
+        rows = [row for day in days for row in _rows(day, key, period)]
         require(len(rows) == (series["end"] - series["start"]) // period, "缺少完整行情")
         yield purpose, series, rows
 
@@ -88,17 +91,23 @@ def _portfolio(folder: Path, begin: int, end: int) -> tuple[list, list]:
     return fills, positions
 
 
-def _verified_inputs(run: Path, frozen: Record, instrument: Record, day: date) -> list[Record]:
+def _verified_inputs(run: Path, frozen: Record, instrument: Record) -> list[Record]:
+    """A summary may cover a prefix, but the input digests cover the entire replay."""
     first = date.fromisoformat(frozen["assumptions"]["first"])
+    count = len(frozen["inputs"])
+    begin = int(start(first).timestamp()) * 10**9
+    require(
+        count and frozen["warmup"] == begin and frozen["end"] == begin + count * okx.DAY * 1_000_000,
+        "冻结区间不一致",
+    )
     days = []
-    for offset in range((day - first).days + 1):
+    for offset in range(count):
         key = str(first + offset * DAY)
         raw = (run.parent.parent / "market" / f"{key}.json").read_bytes()
         require(hashlib.sha256(raw).hexdigest() == frozen["inputs"].get(key), "历史行情已变化")
         data = parse_record(raw)
         require(data["day"] == key and okx.definition(data["instrument"]) == instrument, "标的或日期不符")
         days.append(data)
-    require(days and len(days) == len(frozen["inputs"]), "冻结区间不一致")
     return days
 
 
@@ -128,7 +137,7 @@ def publish_run(
     frozen = parse_record((run / "freeze.json").read_bytes())
     require(frozen.get("catalog") and frozen["assumptions"].get("instrument"), "未关联：没有冻结输入或引擎读入凭据")
     instrument = frozen["assumptions"]["instrument"]
-    days = _verified_inputs(run, frozen, instrument, day)
+    days = _verified_inputs(run, frozen, instrument)
     begin, end = frozen["warmup"] // 1_000_000, frozen["end"] // 1_000_000
     folder = run / binding["path_id"]
     raw = (folder / "received.json").read_bytes()
@@ -155,7 +164,7 @@ def publish_run(
     rates = {t: rate for data in days for t, rate in data["funding"]}
     funding = [dict(time=t, rate=rate, available_at=t + 1) for t, rate in rates.items()]
     books = [
-        dict(time=int(t), available_at=at, bid=bid, ask=ask)
+        dict(time=int(t), available_at=at, bid=format(Decimal(bid), "f"), ask=format(Decimal(ask), "f"))
         for data in days
         for t, (at, bid, ask, _) in data["quotes"].items()
     ]

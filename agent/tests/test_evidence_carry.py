@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from src.nautilus_daily import okx, okx_books, okx_daily
-from src.nautilus_daily.contract import DAY, Record, read_binding, read_day
+from src.nautilus_daily import exporter, okx, okx_books, okx_daily
+from src.nautilus_daily.contract import DAY, Record, fingerprint, read_binding, read_day
 
 if __name__ == "__main__":
     # The independent v2 suite owns the "tests" package during upstream validation.
@@ -37,12 +37,26 @@ def _overnight(endpoint: str, **params: Any) -> list:
     return rows
 
 
-def _produce(directory: Path, repair: bool, validation: Path) -> None:
+def _produce(directory: Path, stage: str, validation: Path) -> None:
     """Run through the original P1 CLI with only the external OKX observations simulated."""
     from examples.backtest.perp_tranche.__main__ import verify
 
+    tiny = stage == "tiny"
+    repair = stage == "repair"
+    if tiny:
+        sample.FILTERS.update(instId="TINY-USDT-SWAP", ctValCcy="TINY", tickSz="0.00000001")
+
+    def feed(endpoint: str, **params: Any) -> list:
+        rows = _overnight(endpoint, **params)
+        if tiny and "bar" in params:
+            for row in rows:
+                row[1:5] = ["0.00000010"] * 4
+        return rows
+
     def books(day: date, **kwargs: Any) -> dict:
         rows = sample._books(day, **kwargs)
+        if tiny:
+            return {t: [row[0], "1.0E-7", "1.1E-7", "OKX"] for t, row in rows.items()}
         if day == sample.FIRST and not repair:
             rows.pop(str(sample.BEGIN + okx.HOUR))
         return rows
@@ -59,7 +73,7 @@ def _produce(directory: Path, repair: bool, validation: Path) -> None:
         "--first",
         str(sample.FIRST),
         "--through",
-        str(SECOND),
+        str(sample.FIRST if tiny else SECOND),
         "--root",
         str(directory / "public"),
         "--registry",
@@ -71,16 +85,15 @@ def _produce(directory: Path, repair: bool, validation: Path) -> None:
     ]
     with (
         patch.object(sys, "argv", argv),
-        patch.object(okx, "fetch", _overnight),
+        patch.object(okx, "fetch", feed),
         patch.object(okx_books, "history", books),
     ):
         okx_daily.main()
 
 
-def test_overnight_position_survives_book_only_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def daily_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from src.config.evidence import evidence_settings, v2_paths
-    from src.evidence.daily import publish_run
-    from src.evidence.query import references
     from src.evidence.store import EvidenceStore
     from src.projects.shared import get_store
 
@@ -92,8 +105,7 @@ def test_overnight_position_survives_book_only_repair(tmp_path: Path, monkeypatc
     pytest.importorskip("psycopg")
     store = EvidenceStore(root, dsn)
     project = get_store().create_project("A09 overnight").project_id
-    public = tmp_path / "public"
-    proof = os.getenv("VIBE_EVIDENCE_TEST_VALIDATION") or str(tmp_path / "validation/validation.json")
+    proof = Path(os.getenv("VIBE_EVIDENCE_TEST_VALIDATION") or tmp_path / "validation/validation.json")
 
     def produce(stage: str) -> None:
         env = dict(
@@ -105,6 +117,104 @@ def test_overnight_position_survives_book_only_repair(tmp_path: Path, monkeypatc
             ),
         )
         subprocess.run([python, "-B", __file__, str(tmp_path), stage, proof], env=env, check=True)
+
+    return store, project, produce, proof
+
+
+def test_archived_small_quotes_publish_without_rewriting_the_source(tmp_path: Path, daily_project) -> None:
+    from src.evidence.daily import publish_run
+
+    store, project, produce, _ = daily_project
+    produce("tiny")
+    registry = tmp_path / "private"
+    path = registry / f".{sample.SERIES}-okx" / "market" / f"{sample.FIRST}.json"
+    original = path.read_bytes()
+    assert b"1.0E-7" in original
+    receipt = publish_run(store, project, tmp_path / "public", registry, sample.SERIES, sample.FIRST)
+    inputs = store.get(project, receipt)["links"]["inputs"]
+    book = next(i for i in inputs if i["purpose"] == "book")
+    quotes = store.records(store.get(project, book["snapshot_id"]))
+    assert len(quotes) == 24
+    assert {(row["bid"], row["ask"]) for row in quotes} == {("0.00000010", "0.00000011")}
+    assert path.read_bytes() == original
+
+
+def test_earlier_summary_of_a_continuous_replay_stops_at_its_own_close(tmp_path: Path, daily_project) -> None:
+    from src.evidence.daily import publish_run
+    from src.evidence.query import references, review, run_details
+    from src.projects.shared import get_store
+
+    store, project, produce, proof = daily_project
+    public, registry = tmp_path / "public", tmp_path / "private"
+    produce("first")
+    binding = read_binding(public, sample.SERIES)
+    second = read_day(public, binding, SECOND)
+    state = registry / f".{sample.SERIES}-okx"
+    run = state / "runs" / second["run_id"]
+    exporter.register(
+        public, sample.SERIES, sample.FIRST, registry, run, proof, exit_code=0, source=binding["source_task"]
+    )
+    exporter.publish(public, sample.SERIES, sample.FIRST, registry=registry, run_id=run.name, reason="修正账本")
+    first = read_day(public, binding, sample.FIRST)
+    assert first["revision"] == 2 and first["run_id"] == second["run_id"]
+    note, _ = get_store().save_note(
+        project_id=project,
+        subject="First close",
+        content="Filed",
+        data_as_of=str(sample.FIRST),
+        run_id="nautilus_continuous",
+        review_links=[],
+        evidence=[dict(kind="nautilus_daily", mode="simulation", summary=first, fingerprint=fingerprint(first))],
+    )
+    receipt = publish_run(store, project, public, registry, sample.SERIES, sample.FIRST)
+    links = store.get(project, receipt)["links"]
+    trade = next(i for i in links["inputs"] if i["purpose"] == "trade")
+    assert trade["end"] == links["cutoff"] == MIDNIGHT
+    key = trade["snapshot_id"]
+    assert not references(store, project, key, MIDNIGHT, MIDNIGHT + 60000)
+    assert references(store, project, key, MIDNIGHT - 60000, MIDNIGHT)[0]["filed_reference"] == note.filed_reference
+    for kwargs in ({}, dict(end=MIDNIGHT + okx.DAY, cutoff=MIDNIGHT + okx.DAY)):
+        view = review(store, note, **kwargs)
+        assert view["series"]["end"] == MIDNIGHT
+        assert view["coverage"]["actual"] == view["coverage"]["expected"] == 1440
+        assert view["gaps"] == (
+            [dict(start=MIDNIGHT, end=MIDNIGHT + okx.DAY, reason="outside_snapshot")] if kwargs else []
+        )
+        assert len(view["bars"]) == len(view["engine"]) == 1440
+        assert view["bars"][-1]["time"] == MIDNIGHT - 60000
+        assert len(view["run"]["fills"]) == first["fills"]
+        assert view["run"]["positions"][-1]["time"] == MIDNIGHT
+        assert next(i for i in view["run"]["inputs"] if i["purpose"] == "trade")["end"] == MIDNIGHT
+    wide = review(store, note, start=trade["start"] - 60000, end=MIDNIGHT + okx.DAY)
+    assert wide["gaps"] == [
+        dict(start=trade["start"] - 60000, end=trade["start"], reason="outside_snapshot"),
+        dict(start=MIDNIGHT, end=MIDNIGHT + okx.DAY, reason="outside_snapshot"),
+    ]
+    identity = {k: second[k] for k in ("run_id", "path_id", "freeze_id")}
+    assert len(run_details(store, project, **identity)["fills"]) == first["fills"]
+    publish_run(store, project, public, registry, sample.SERIES, SECOND)
+    details = run_details(store, project, **identity)
+    assert len(details["fills"]) == first["fills"] + second["fills"]
+    assert details["filed_references"] == [note.filed_reference]
+    later = next(f for f in details["fills"] if f["time"] > MIDNIGHT)
+    assert run_details(store, project, **identity, sequence=later["sequence"])["filed_references"] == []
+    assert all(
+        r["filed_reference"] != note.filed_reference
+        for r in references(store, project, key, MIDNIGHT, MIDNIGHT + 60000)
+    )
+    # Even the hidden suffix is part of the original sealed run and must verify.
+    raw = state / "market" / f"{SECOND}.json"
+    raw.write_bytes(raw.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="历史行情已变化"):
+        publish_run(store, project, public, registry, sample.SERIES, sample.FIRST)
+
+
+def test_overnight_position_survives_book_only_repair(tmp_path: Path, daily_project) -> None:
+    from src.evidence.daily import publish_run
+    from src.evidence.query import references
+
+    store, project, produce, _ = daily_project
+    public = tmp_path / "public"
 
     def publish(revision: int | None = None) -> Record:
         receipt = publish_run(store, project, public, tmp_path / "private", sample.SERIES, SECOND, revision=revision)
@@ -162,4 +272,4 @@ def test_overnight_position_survives_book_only_repair(tmp_path: Path, monkeypatc
 
 
 if __name__ == "__main__":
-    _produce(Path(sys.argv[1]), sys.argv[2] == "repair", Path(sys.argv[3]))
+    _produce(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))

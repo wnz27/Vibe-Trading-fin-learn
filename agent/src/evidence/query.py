@@ -1,9 +1,10 @@
 """Read-only evidence navigation from a verified project revision."""
 
-from src.nautilus_daily.contract import digest, fingerprint, require
+from src.nautilus_daily.contract import Invalid, digest, fingerprint, require
 from src.projects.shared import get_store
 from src.projects.models import NoteRevision
 
+from .catalog import PERIOD_MS
 from .store import EvidenceStore
 
 
@@ -36,7 +37,8 @@ def _filings(project: str, links: dict) -> list[str]:
     return matches
 
 
-def _intervals(store: EvidenceStore, data: dict, links: dict, entry: dict) -> list[dict]:
+def _intervals(store: EvidenceStore, data: dict, links: dict) -> list[dict]:
+    entry = next(i for i in links["inputs"] if i["snapshot_id"] == data["id"])
     if entry["purpose"] != "research":
         return [entry]
     ranges = entry.get("ranges")
@@ -49,11 +51,10 @@ def _intervals(store: EvidenceStore, data: dict, links: dict, entry: dict) -> li
 def references(store: EvidenceStore, project: str, key: str, start: int, end: int) -> list[dict]:
     """Resolve exact current-project revisions, never deriving a report from its date."""
     data = store.get(project, key)
-    result = []
+    result: list[dict] = []
     for receipt in store.find(project, link={"inputs": [{"snapshot_id": key}]}):
         links = receipt["links"]
-        entry = next(i for i in links["inputs"] if i["snapshot_id"] == key)
-        spans = [s for s in _intervals(store, data, links, entry) if s["start"] < end and start < s["end"]]
+        spans = [s for s in _intervals(store, data, links) if s["start"] < end and start < s["end"]]
         if not spans:
             continue
         extra = {}
@@ -74,39 +75,132 @@ def _choice(data: dict, frozen: set[str]) -> dict:
     return dict(snapshot_id=data["id"], in_run=data["id"] in frozen, instrument=identity["instrument"], series=series)
 
 
-def _run(store: EvidenceStore, project: str, receipt: dict, view: dict) -> dict:
+def _same_run(matches: list[dict]) -> dict | None:
+    """Several study days can cite the same complete, immutable run."""
+    if len({m["identity"]["checksum"] for m in matches}) != 1:
+        return None
+    return max(matches, key=lambda m: m["links"]["cutoff"])
+
+
+def _portfolio(store: EvidenceStore, receipt: dict, start: int, through: int) -> dict:
     (run,) = store.records(receipt)
+    run["inputs"] = receipt["links"]["inputs"]
+    run["fills"] = [f for f in run["fills"] if start < f["time"] <= through]
+    run["positions"] = [p for p in run["positions"] if start <= p["time"] <= through]
+    return run
+
+
+def _check_delivery(view: dict, received: list[dict], cutoff: int) -> None:
+    original = [r for r in received if view["start"] <= r["time"] < view["end"] and r["close_time"] <= cutoff]
+    if len(original) != len(view["engine"]) or any(
+        not row.items() <= delivered.items() for row, delivered in zip(original, view["engine"])
+    ):
+        view["engine_error"] = "v2 replay differs from the original input receipt"
+        view["original_engine"] = original
+
+
+def _run(store: EvidenceStore, project: str, receipt: dict, view: dict) -> dict:
     links = receipt["links"]
-    start, end, cutoff = view["start"], view["end"], view["cutoff"]
+    start, end = view["start"], view["end"]
+    cutoff = min(view["cutoff"], links["cutoff"])
+    run = _portfolio(store, receipt, start, min(end, cutoff))
     run["observations"] = {}
     received = run.pop("engine_bars")
-    for item in links["inputs"]:
+    for item in run["inputs"]:
         data = store.get(project, item["snapshot_id"])
         if item["purpose"] in ("book", "funding"):
             run["observations"][item["purpose"]] = [
                 r for r in store.records(data) if start <= r["time"] < end and r["available_at"] <= cutoff
             ]
         if item["purpose"] == "trade" and item["snapshot_id"] == view["snapshot_id"]:
-            original = [r for r in received if start <= r["time"] < end and r["close_time"] <= cutoff]
-            if len(original) != len(view["engine"]) or any(
-                not row.items() <= delivered.items() for row, delivered in zip(original, view["engine"])
-            ):
-                view["engine_error"] = "v2 replay differs from the original input receipt"
-                view["original_engine"] = original
-    run["fills"] = [f for f in run["fills"] if start < f["time"] <= min(end, cutoff)]
-    run["positions"] = [p for p in run["positions"] if start <= p["time"] <= min(end, cutoff)]
+            _check_delivery(view, received, cutoff)
     return dict(run, **{k: links[k] for k in ("series_id", "study_date", "revision")})
 
 
-def review(
-    store: EvidenceStore,
-    note: NoteRevision,
-    snapshot_id: str | None = None,
-    start: int | None = None,
-    end: int | None = None,
-    cutoff: int | None = None,
-) -> dict:
-    """Pin by original summary digest or an explicit independent research citation."""
+def _events(store: EvidenceStore, project: str, receipt: dict, view: dict) -> list[dict]:
+    key, start, end, cutoff = (view[k] for k in ("snapshot_id", "start", "end", "cutoff"))
+    events = []
+    if key == view["origin"]:
+        studies = [receipt] if receipt["kind"] == "research" else []
+    else:
+        studies = store.find(project, kind="research", link={"inputs": [{"snapshot_id": key}]})
+    for study in studies:
+        for item in study["links"]["inputs"][1:]:
+            event = store.read_events(project, item["snapshot_id"], cutoff)
+            if event["end"] <= start or event["start"] >= end:
+                continue
+            events.append(dict(event, purpose=item["purpose"]))
+    return events
+
+
+def _impact(store: EvidenceStore, project: str, view: dict, choices: dict, end: int) -> None:
+    start, key = view["start"], view["snapshot_id"]
+    if start >= end:
+        return
+    view["references"] = references(store, project, key, start, end)
+    if previous := view.get("previous"):
+        changes = view["changes"]
+        if previous not in choices:
+            view.pop("previous")
+        else:
+            a, b = max(changes["start"], start), min(changes["end"], end)
+            if a < b:
+                view["references"].extend(references(store, project, previous, a, b))
+
+
+def _choices(store: EvidenceStore, project: str, receipt: dict) -> tuple[str, dict]:
+    links = receipt["links"]
+    inputs = links["inputs"]
+    frozen = {i["snapshot_id"] for i in inputs} if receipt["kind"] == "run" else set()
+    origin = next(i for i in inputs if i["purpose"] == "trade") if frozen else inputs[0]
+    choices = {m["id"]: _choice(m, frozen) for m in store.find(project, kind="catalog")}
+    for key in frozen.intersection(choices):
+        series = choices[key]["series"]
+        series["end"] = min(series["end"], links["cutoff"])
+    return origin["snapshot_id"], choices
+
+
+def _market(store: EvidenceStore, project: str, view: dict, series: dict) -> None:
+    start, end, cutoff = view["start"], view["end"], view["cutoff"]
+    result = store.read_market(
+        project, view["snapshot_id"], start, end, min(cutoff, series["end"]) if view["in_run"] else cutoff
+    )
+    if series["end"] < result["series"]["end"]:
+        # A backfilled day uses a complete prefix of a longer, gap-free simulation.
+        count = (series["end"] - series["start"]) // PERIOD_MS[series["interval"]]
+        result["coverage"].update(expected=count, actual=count)
+        if end > series["end"]:
+            result["gaps"] = [g for g in result["gaps"] if g["end"] <= series["end"]]
+            result["gaps"].append(dict(start=max(start, series["end"]), end=end, reason="outside_snapshot"))
+    view.update(result, series=series, cutoff=cutoff)
+
+
+def _selection(store: EvidenceStore, project: str, receipt: dict, view: dict, choices: dict) -> dict:
+    key, origin = view["snapshot_id"], view["origin"]
+    source, target = choices[origin]["series"], choices[key]["series"]
+    start, end = view["start"], view["end"]
+    incompatible = [k for k in ("interval", "price_type", "adjustment") if target[k] != source[k]]
+    if incompatible and not view["in_run"]:
+        return dict(
+            view,
+            bars=[],
+            engine=[],
+            gaps=[dict(start=start, end=end, reason="incompatible: " + ", ".join(incompatible))],
+        )
+    _market(store, project, view, target)
+    if view["in_run"]:
+        view["run"] = _run(store, project, receipt, view)
+        end = min(end, target["end"])
+    elif key != origin:
+        matches = store.find(project, kind="run", link={"inputs": [{"snapshot_id": key, "purpose": "trade"}]})
+        if match := _same_run(matches):
+            view["run"] = _run(store, project, match, view)
+    view["events"] = _events(store, project, receipt, view)
+    _impact(store, project, view, choices, end)
+    return view
+
+
+def _receipt(store: EvidenceStore, note: NoteRevision) -> dict:
     project, ref = note.project_id, note.filed_reference
     if note.is_nautilus_review:
         summary = _summary(note)
@@ -118,17 +212,27 @@ def review(
     if len(receipts) != 1:
         return dict(status="unlinked", reason="Ambiguous evidence" if receipts else "Missing frozen evidence")
     (receipt,) = receipts
+    return receipt
+
+
+def review(
+    store: EvidenceStore,
+    note: NoteRevision,
+    snapshot_id: str | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    cutoff: int | None = None,
+) -> dict:
+    """Pin by original summary digest or an explicit independent research citation."""
+    receipt = _receipt(store, note)
+    if "status" in receipt:
+        return receipt
+    project, ref = note.project_id, note.filed_reference
     links = receipt["links"]
-    origin = (
-        links["inputs"][0]["snapshot_id"]
-        if receipt["kind"] == "research"
-        else next(i["snapshot_id"] for i in links["inputs"] if i["purpose"] == "trade")
-    )
-    frozen = {i["snapshot_id"] for i in links["inputs"]} if receipt["kind"] == "run" else set()
-    choices = {m["id"]: _choice(m, frozen) for m in store.find(project, kind="catalog")}
+    origin, choices = _choices(store, project, receipt)
     key = snapshot_id or origin
     require(origin in choices and key in choices, "Missing snapshot or permission")
-    source, target = choices[origin]["series"], choices[key]["series"]
+    source = choices[origin]["series"]
     start = source["start"] if start is None else start
     end = source["end"] if end is None else end
     cutoff = links["cutoff"] if cutoff is None else cutoff
@@ -146,42 +250,7 @@ def review(
         events=[],
         **choices[key],
     )
-    incompatible = [k for k in ("interval", "price_type", "adjustment") if target[k] != source[k]]
-    if incompatible and key not in frozen:
-        return dict(
-            view,
-            bars=[],
-            engine=[],
-            gaps=[dict(start=start, end=end, reason="incompatible: " + ", ".join(incompatible))],
-        )
-    result = store.read_market(project, key, start, end, cutoff)
-    view.update(result, series=target)
-    if key in frozen:
-        view["run"] = _run(store, project, receipt, view)
-    elif key != origin:
-        matches = store.find(project, kind="run", link={"inputs": [{"snapshot_id": key, "purpose": "trade"}]})
-        if len(matches) == 1:
-            view["run"] = _run(store, project, matches[0], view)
-    if key == origin:
-        studies = [receipt] if receipt["kind"] == "research" else []
-    else:
-        studies = store.find(project, kind="research", link={"inputs": [{"snapshot_id": key}]})
-    for study in studies:
-        for item in study["links"]["inputs"][1:]:
-            event = store.read_events(project, item["snapshot_id"], cutoff)
-            if event["end"] <= start or event["start"] >= end:
-                continue
-            view["events"].append(dict(event, purpose=item["purpose"]))
-    view["references"] = references(store, project, key, start, end)
-    if previous := view.get("previous"):
-        changes = view["changes"]
-        if previous not in choices:
-            view.pop("previous")
-        else:
-            a, b = max(changes["start"], start), min(changes["end"], end)
-            if a < b:
-                view["references"].extend(references(store, project, previous, a, b))
-    return view
+    return _selection(store, project, receipt, view, choices)
 
 
 def run_details(
@@ -189,9 +258,10 @@ def run_details(
 ) -> dict:
     """Locate a simulation event and its received candle by immutable upstream identifiers."""
     matches = store.find(project, kind="run", link=dict(run_id=run_id, path_id=path_id, freeze_id=freeze_id))
-    require(len(matches) == 1, "Missing or ambiguous simulation receipt")
-    (receipt,) = matches
-    (run,) = store.records(receipt)
+    receipt = _same_run(matches)
+    if receipt is None:
+        raise Invalid("Missing or ambiguous simulation receipt")
+    run = _portfolio(store, receipt, 0, receipt["links"]["cutoff"])
     for item in run["inputs"]:
         store.get(project, item["snapshot_id"])
     trade = next(item for item in run["inputs"] if item["purpose"] == "trade")
@@ -201,4 +271,6 @@ def run_details(
         require(len(run["fills"]) == 1, "Missing fill")
         at = run["fills"][0]["time"]
         run["bar"] = next(b for b in bars if b["time"] < at <= b["close_time"])
-    return dict(run, snapshot_id=trade["snapshot_id"], filed_references=_filings(project, receipt["links"]))
+        matches = [m for m in matches if m["links"]["cutoff"] >= at]
+    refs = sorted({ref for match in matches for ref in _filings(project, match["links"])})
+    return dict(run, snapshot_id=trade["snapshot_id"], filed_references=refs)

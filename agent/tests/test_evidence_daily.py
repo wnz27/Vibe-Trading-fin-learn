@@ -1,6 +1,10 @@
 """Offline public OKX acquisition and immutable series identity."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -23,11 +27,88 @@ def test_new_swap_requests_native_code_and_keeps_original_contract_count(monkeyp
 
     monkeypatch.setattr(okx, "fetch", feed)
     assert okx.market_rows(instrument, 0, 60000) == [
-        dict(time=0, open="101", high="102", low="99.05", close="100", raw_volume="5", volume="1.25", confirmed=True)
+        dict(
+            time=0,
+            open="101",
+            high="102",
+            low="99.05",
+            close="100",
+            raw_volume="5",
+            volume="1.25",
+            confirmed=True,
+            available_at=60000,
+        )
     ]
     raw[6] = "0.05"
     with pytest.raises(ValueError, match="单位"):
         okx.market_rows(instrument, 0, 60000)
+
+
+def test_late_confirmation_survives_process_exit_and_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.evidence import catalog
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path / ".vibe-trading"))
+    close = 1767398400000
+    begin = close - 120000
+    rows = [[str(t), "101", "102", "99", "100", "5", "0.05", "5", "0"] for t in [begin + 60000, begin]]
+    # Both closed minutes on the rejected page must survive a new collector process.
+    child = f"""
+from unittest.mock import patch
+from src.nautilus_daily import okx
+with patch.object(okx, 'fetch', return_value={rows!r}), patch('time.time_ns', return_value={close * 1000000}):
+    try:
+        okx.market_rows(okx.DEFAULT, {begin}, {close})
+    except ValueError as exc:
+        assert '未确认' in str(exc)
+    else:
+        raise AssertionError('accepted an unconfirmed candle')
+"""
+    subprocess.run([sys.executable, "-c", child], check=True)
+    for row in rows:
+        row[-1] = "1"
+    rows[0][4] = "100.1"
+    rows.append([str(begin - 60000), *rows[1][1:]])
+    start = begin - 60000
+    monkeypatch.setattr(okx, "fetch", lambda *a, **kw: rows)
+    with patch("time.time_ns", return_value=close * 1000000):
+        assert okx.market_rows(okx.DEFAULT, start, close)[-1]["available_at"] is None
+    with patch("time.time_ns", return_value=(close + 500) * 1000000):
+        retry = okx.market_rows(okx.DEFAULT, start, close)
+    assert okx.market_rows(okx.DEFAULT, start, close) == retry
+    # Only the Vibe host launches the separate v2 process through the Catalog bridge.
+    if os.getenv("VIBE_EVIDENCE_V2_PYTHON") not in (None, "", sys.executable):
+        series = dict(start=start, end=close, interval="1m", price_type="trade", adjustment="na", source="OKX")
+        meta = catalog.publish(tmp_path, okx.DEFAULT, series, retry)
+        before = catalog.read(tmp_path, okx.DEFAULT, series, meta, start, close, close)
+        assert [r["time"] for r in before["engine"]] == [start]
+        assert before["gaps"] == [dict(start=begin, end=close, reason="unavailable_at_close")]
+        after = catalog.read(tmp_path, okx.DEFAULT, series, meta, start, close, close + 500)
+        assert after["bars"][-1]["close"] == "100.1" and after["engine"] == before["engine"]
+    assert [row["available_at"] for row in retry] == [begin, close + 500, close + 500]
+    rows[0][4] = "100.2"
+    with patch("time.time_ns", return_value=(close + 800) * 1000000):
+        corrected = okx.market_rows(okx.DEFAULT, start, close)
+    assert [row["available_at"] for row in corrected] == [begin, close + 500, close + 800]
+
+
+def test_daily_handoff_retains_the_frozen_confirmation_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.evidence.daily import market_streams
+    from tests import evidence_daily_sample as sample
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path / ".vibe-trading"))
+    monkeypatch.setattr(okx, "fetch", sample._feed)
+    data = okx.snapshot(sample.FIRST, sample.FIRST, okx.definition(sample.FILTERS))
+    for purpose, _, rows in market_streams([data]):
+        close = sample.BEGIN if purpose == "warmup" else sample.BEGIN + okx.DAY
+        assert rows[-1]["available_at"] == close
+    data["available_at"]["trades"][-1] += 500
+    assert next(market_streams([data]))[2][-1]["available_at"] == sample.BEGIN + okx.DAY + 500
+    del data["available_at"]
+    assert next(market_streams([data]))[2][-1]["available_at"] is None
 
 
 def test_utc_book_capture_is_pinned_to_the_series_definition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
