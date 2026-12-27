@@ -223,7 +223,13 @@ def test_run_latest_requires_publication_before_filing(project, latest_job, clie
     assert response.status_code == 409
     assert reason in response.json()["detail"]
     assert not store.list_notes(pid)
-    assert default_store().get(latest_job.id).paused
+    current = default_store().get(latest_job.id)
+    assert current.paused and current.next_run_at == latest_job.next_run_at
+    failed, = current.run_history
+    assert failed["research_date"] == str(FIRST) and failed["run_now"]
+    assert failed["failed_stage"] == "source"
+    assert failed["outcome"] == "failed" and reason in failed["error"]
+    assert "project_revision" not in failed
 
 
 def test_run_latest_hidden_without_absolute_executable(latest_job, tmp_path, monkeypatch):
@@ -240,7 +246,31 @@ def test_run_latest_hidden_without_absolute_executable(latest_job, tmp_path, mon
     assert not _job_to_response(latest_job).nautilus_can_run
 
 
-def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(project, daily, latest_job, client, monkeypatch):
+def test_unbinding_during_manual_production_blocks_model_and_filing(project, daily, latest_job, client, monkeypatch):
+    from src.nautilus_daily import manual, report
+    from src.nautilus_daily.exporter import publish, register
+
+    store, pid = project
+    root, run, proof = daily
+    registry = run.parent / "private"
+    register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
+
+    def complete_then_unbind(root, binding, day):
+        publish(root, binding["series_id"], day, registry=registry)
+        assert default_store().delete(latest_job.id)
+
+    calls = []
+    monkeypatch.setattr(manual, "prepare", complete_then_unbind)
+    monkeypatch.setattr(report, "saved_pin", lambda: "offline")
+    monkeypatch.setattr(report, "authorized_model", lambda: ("offline", lambda _: calls.append(1) or '["execution"]'))
+    assert client.post(f"/scheduled-runs/{latest_job.id}/nautilus/run").status_code == 409
+    assert not calls and not store.list_notes(pid)
+
+
+@pytest.mark.parametrize("lost_publication", [False, True])
+def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(
+    project, daily, latest_job, client, monkeypatch, lost_publication
+):
     from src.nautilus_daily import service
     from src.nautilus_daily.exporter import publish, register
 
@@ -248,7 +278,7 @@ def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(project, d
     root, run, proof = daily
     registry = run.parent / "private"
     register(root, "okx", FIRST, registry, run, proof, exit_code=0, source="okx-perp-v2")
-    publish(root, "okx", FIRST, registry=registry)
+    publication = publish(root, "okx", FIRST, registry=registry)
     jobs = default_store()
     automation.change_research(jobs, latest_job.id, "resume")
     save = store.save_note
@@ -263,6 +293,8 @@ def test_run_latest_recovers_interrupted_scheduled_filing_after_pause(project, d
         assert attempt["outcome"] == "failed"
     original, = store.list_notes(pid)
     automation.change_research(jobs, latest_job.id, "pause")
+    if lost_publication:
+        publication.unlink()
     monkeypatch.setenv("VIBE_NAUTILUS_OKX_RUNNER", "/usr/bin/false")
     result = client.post(f"/scheduled-runs/{latest_job.id}/nautilus/run").json()
     assert result.get("project_revision") == original.filed_reference

@@ -56,6 +56,7 @@ def test_returning_to_earlier_evidence_reuses_its_review(review, monkeypatch):
     write(path.with_name("2.json"), dict(original, revision=2, supersedes=1, reason="更正事件", signals=2))
     second = replay_day(job.id, FIRST)
     assert second["project_revision"] != first["project_revision"]
+    assert replay_day(job.id, FIRST, supplement=True)["project_revision"] == second["project_revision"]
 
     write(path.with_name("3.json"), dict(original, revision=3, supersedes=2, reason="更正事件"))
     monkeypatch.setattr(

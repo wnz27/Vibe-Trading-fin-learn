@@ -460,6 +460,18 @@ def _check_receipt(job: ScheduledResearchJob, day: date, entry: Record) -> None:
     )
 
 
+def _last_entry(job: ScheduledResearchJob, day: date, state: Record) -> Record:
+    history = state["history"]
+    for entry in history:
+        _check_receipt(job, day, entry)
+    if "active" not in state:
+        return history[-1] if history else {}
+    for entry in reversed(history):
+        if entry["fingerprint"] == state["active"]:
+            return entry
+    raise Invalid("归档历史中未找到当前证据指纹")
+
+
 def _review(
     job: ScheduledResearchJob,
     day: date,
@@ -477,14 +489,14 @@ def _review(
         else {"history": [], "known": {}}
     )
     _restore_binding(state, binding)
-    history = state["history"]
-    for entry in history:
-        _check_receipt(job, day, entry)
-    last = history[-1] if history else {}
-    if "active" in state:
-        last = next((h for h in reversed(history) if h["fingerprint"] == state["active"]), {})
-        require(last, "归档历史中未找到当前证据指纹")
+    last = _last_entry(job, day, state)
     fresh = "pending" not in state
+    if receipt.get("run_now"):
+        try:
+            _prepare_latest(job, day, fresh)
+        except Invalid:
+            receipt["failed_stage"] = "source"
+            raise
     if not fresh:
         _check_receipt(job, day, state["pending"])
     else:
@@ -557,6 +569,8 @@ def _finish_review(
     if summary:
         require(fingerprint(summary) == entry["fingerprint"], "归档证据指纹不符")
     if fresh and not entry["error"]:
+        # The owner may have revoked consent while the producer was running.
+        _check(job)
         _interpret(job, path, state)
     if entry["reason"] == "补充解释" and entry["outcome"] == "facts":
         state.pop("pending")
@@ -618,8 +632,11 @@ def run_review(
     return receipt
 
 
-def _prepare_latest(job: ScheduledResearchJob, day: date) -> None:
-    _check(job)
+def _prepare_latest(job: ScheduledResearchJob, day: date, fresh: bool) -> None:
+    # Recovery owns the staged answer, even when the original publication is offline.
+    if not fresh:
+        require(manual_source.runner(job.config["binding"]), "未配置本机 OKX 日结程序")
+        return
     root = _root()
     require(digest({"root": str(root)}) == job.config["root_id"], "发布位置已变更")
     try:
@@ -646,11 +663,11 @@ def replay_day(job_id: str, day: date | None, *, supplement: bool = False) -> Re
     with locked(_directory(job) / ".lock"):
         current = _current_job(job)
         require(current.status != JobStatus.RUNNING, "任务有变更，请检查运行历史")
-        if run_now:
-            _prepare_latest(current, day)
         receipt = run_review(current, day, now, manual=True, supplement=supplement, run_now=run_now)
         current.run_history.insert(0, receipt)
         require(store.update_current(current), "任务有变更，请检查运行历史")
+        if receipt.get("failed_stage") == "source":
+            raise Invalid(receipt["error"])
         return receipt
 
 
