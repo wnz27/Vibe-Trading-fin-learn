@@ -12,7 +12,7 @@ from typing import Mapping
 
 from pydantic import ConfigDict, Field, model_validator
 
-from src.config.accessor import get_env_value, reset_env_config
+from src.config.accessor import apply_env_updates, get_env_value, reset_env_config
 from src.config.dotenv import _atomic_write_secret, _read_env_values, _write_env_values, render_env
 from src.config.env_schema import LLMConfig, _numeric_type
 from src.providers.registry import (
@@ -408,9 +408,4 @@ class SettingsStore:
             updates: Settings to set. An empty value clears the corresponding environment variable.
         """
         with CONFIG_LOCK:
-            for key, value in updates.items():
-                if value:
-                    os.environ[key] = str(value)
-                else:
-                    os.environ.pop(key, None)
-            reset_env_config()
+            apply_env_updates(updates)

@@ -414,6 +414,20 @@ class TestSingletonBehavior:
         c3 = get_env_config()
         assert c3 is not c1
 
+    def test_provider_updates_refresh_cached_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.providers.settings import SettingsStore
+
+        monkeypatch.setenv("TIMEOUT_SECONDS", "90")
+        monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "old")
+        original = get_env_config()
+        store = SettingsStore()
+        store.apply({"TIMEOUT_SECONDS": "60", "LANGCHAIN_MODEL_NAME": ""})
+        assert original.llm.timeout_seconds == 90
+        assert get_env_config().llm.timeout_seconds == 60
+        assert get_env_value("LANGCHAIN_MODEL_NAME", None) is None
+        store.apply({"LANGCHAIN_MODEL_NAME": ""})
+        assert get_env_config().llm.langchain_model_name == ""
+
     def test_reset_picks_up_new_env(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

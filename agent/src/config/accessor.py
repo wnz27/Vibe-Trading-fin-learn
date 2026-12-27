@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ __all__ = [
     "get_env_config",
     "env_config_generation",
     "reset_env_config",
+    "apply_env_updates",
     "_parse_bool",
     "get_env_or",
     "get_env_value",
@@ -99,6 +101,16 @@ def reset_env_config() -> None:
     with _lock:
         _instance = None
         _generation += 1
+
+
+def apply_env_updates(updates: Mapping[str, str]) -> None:
+    """Apply runtime settings, clearing empty values before refreshing the cached config."""
+    for key, value in updates.items():
+        if value:
+            os.environ[key] = str(value)
+        else:
+            os.environ.pop(key, None)
+    reset_env_config()
 
 
 def _parse_bool(value: str | None) -> bool:
