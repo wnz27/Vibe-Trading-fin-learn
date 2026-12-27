@@ -405,19 +405,22 @@ def test_run_latest_refiles_late_book_chain_once(project, daily, latest_job, cli
 
         interrupted.setattr(store, "save_note", offline)
         response = client.post(url + "/run")
-        assert response.status_code == 409 and "盘口修订归档失败" in response.json()["detail"]
+        assert response.status_code == 409
+        assert "盘口修订归档失败" in response.json()["detail"]
     result = client.post(url + "/run").json()
     assert result["input_revision"] == 2
     assert result["repaired_dates"] == [str(FIRST), str(second)]
     assert client.post(url + "/run").json()["project_revision"] == result["project_revision"]
-    assert len(calls) == 3 and len(store.list_notes(pid)) == 2
+    assert len(calls) == 3
+    assert len(store.list_notes(pid)) == 2
     for ref in before.values():
         original, _ = store.filed_revision(ref)
         versions = store.revisions(original.note_id)
         assert {v.revision_number for v in versions} == {1, 2}
         assert store.filed_revision(ref)[0].content == original.content
     job = _stored_job(latest_job.id)
-    assert job.paused and job.next_run_at == latest_job.next_run_at
+    assert job.paused
+    assert job.next_run_at == latest_job.next_run_at
     assert sum(r.get("research_date") == str(FIRST) and r.get("input_revision") == 2 and r.get("project_filing") == "filed" for r in job.run_history) == 1
     assert [r["research_date"] for r in job.run_history[:3]] == [str(second), str(second), str(FIRST)]
     assert job.run_history[2]["repair"] is True
