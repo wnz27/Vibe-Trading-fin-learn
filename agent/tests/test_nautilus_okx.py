@@ -152,3 +152,33 @@ def test_waking_on_utc_boundary_captures_book_before_starting_closed_days(tmp_pa
     minute = 5
     okx_daily.main()
     assert days == [date(2026, 1, 2), date(2026, 1, 3)]
+
+
+def test_manual_run_stops_at_selected_close_and_never_captures_a_late_book(tmp_path, monkeypatch):
+    import sys
+    from datetime import UTC, date, datetime
+    from src.nautilus_daily import exporter, okx_daily
+    from src.nautilus_daily.contract import Invalid
+
+    calls = []
+    now = datetime(2026, 1, 4, tzinfo=UTC)
+    monkeypatch.setattr(okx_daily, "datetime", type("Clock", (datetime,), {"now": staticmethod(lambda tz: now)}))
+    monkeypatch.setattr(okx_daily, "capture", lambda *args: pytest.fail("no live quote"))
+    monkeypatch.setattr(okx_daily, "process", lambda *args: calls.append(("simulate", args[-1])))
+    monkeypatch.setattr(exporter, "publish", lambda root, series, day, **kw: calls.append(("publish", day)) or True)
+    monkeypatch.setattr(sys, "argv", [
+        "okx_daily", "--root", str(tmp_path / "pub"), "--registry", str(tmp_path / "reg"),
+        "--series", "btc", "--first", "2026-01-02", "--validation", str(tmp_path / "proof"),
+        "--through", "2026-01-03",
+    ])
+    okx_daily.main()
+    assert calls == [
+        ("simulate", date(2026, 1, 2)), ("simulate", date(2026, 1, 3)), ("publish", date(2026, 1, 3)),
+    ]
+    calls.clear()
+    sys.argv[-1] = "2026-01-02"
+    okx_daily.main()
+    assert calls == [("simulate", date(2026, 1, 2)), ("publish", date(2026, 1, 2))]
+    sys.argv[-1] = "2026-01-04"
+    with pytest.raises(Invalid, match="已结束区间"):
+        okx_daily.main()

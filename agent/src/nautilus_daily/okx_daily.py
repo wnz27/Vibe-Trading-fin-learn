@@ -5,7 +5,7 @@ import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from . import okx, upstream
+from . import exporter, okx, upstream
 from .contract import DAY, identifier, parse_record, read_binding, require, start
 from .exporter import _commit, _registered, attempt_path, require_private_inputs
 
@@ -87,19 +87,27 @@ def main() -> None:
     parser.add_argument("--series", required=True)
     parser.add_argument("--validation", type=Path, required=True)
     parser.add_argument("--first", type=date.fromisoformat, required=True)
+    parser.add_argument("--through", type=date.fromisoformat, help="Run once through this UTC day and publish it")
     args = parser.parse_args()
     require_private_inputs(args.root, args.registry, args.validation)
     state = args.registry / f".{identifier(args.series)}-okx"
     now = datetime.now(UTC)
-    if now.minute == 0:
-        capture(state, now)
-    # Let the exchange finalize settlement and the final trade and mark candles.
-    if now.hour == 0 and now.minute < 5:
-        return
+    if args.through:
+        require(args.first <= args.through < now.date(), "研究日不在已结束区间")
+    else:
+        if now.minute == 0:
+            capture(state, now)
+        # Let the exchange finalize settlement and the final trade and mark candles.
+        if now.hour == 0 and now.minute < 5:
+            return
     day = args.first
-    while day < now.date():
+    through = args.through or now.date() - DAY
+    while day <= through:
         process(args.root, args.registry, args.series, args.validation, args.first, day)
         day += DAY
+    if args.through:
+        result = exporter.publish(args.root, args.series, through, registry=args.registry)
+        require(result, "尚未收到完整日结，请稍后再试")
 
 
 if __name__ == "__main__":
