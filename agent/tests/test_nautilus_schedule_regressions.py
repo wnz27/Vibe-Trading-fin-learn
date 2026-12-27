@@ -89,6 +89,60 @@ def test_unavailable_sources_and_duplicate_confirmations_preserve_original(proje
     assert list(default_store().load()) == [saved["id"]]
 
 
+def test_reconfirming_model_preserves_filed_facts_and_diagnostic_pause(project, replay, client, monkeypatch):
+    from src.nautilus_daily import report
+    from src.nautilus_daily.exporter import publish
+
+    store, pid = project
+    root, run = replay
+    publish(root, SERIES, FIRST, run=run)
+    job = enable(preview(pid, SERIES, explain=False))
+    url = f"/scheduled-runs/{job.id}/nautilus"
+    day = {"research_date": str(FIRST)}
+    facts = client.post(url, json=day).json()
+    assert facts["outcome"] == "facts"
+    calls = []
+    for pin in ("first", "replacement"):
+        monkeypatch.setattr(report, "authorized_model", lambda: (pin, lambda _: calls.append(pin) or '["execution"]'))
+        plan = preview(pid, SERIES, explain=True)
+        response = client.post("/scheduled-runs/nautilus/confirm", json=plan)
+        assert response.status_code == 200 and response.json()["paused"]
+    assert not calls
+    upgraded = client.post(url, json=dict(day, supplement=True)).json()
+    note, history = store.filed_revision(upgraded["project_revision"])
+    assert note.evidence[0]["previous"] == facts["project_revision"] and len(history) == 2
+    assert calls == ["replacement"]
+    disabled = enable(preview(pid, SERIES, explain=False))
+    assert disabled.paused and not disabled.config["model"]
+    assert disabled.run_history[:2] == [upgraded, facts]
+
+
+def test_stale_confirmation_cannot_restore_revoked_daily_consent(project, daily, client, monkeypatch):
+    from src.scheduled_research import service
+
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    _, pid = project
+    job = enable(preview(pid, "daily", explain=False))
+    consent = preview(pid, "daily", explain=False, daily_model=True)
+    enable(consent)
+    enable(preview(pid, "daily", explain=False))
+    response = client.post("/scheduled-runs/nautilus/confirm", json=consent)
+    assert response.status_code == 422
+    assert not default_store().get(job.id).config["daily_model"]
+
+
+def test_legacy_receiver_without_consent_flags_still_requires_explicit_opt_in(project, client):
+    _, pid = project
+    job = enable(preview(pid, SERIES, explain=False))
+    del job.config["daily_model"], job.config["local_rules"]
+    assert default_store().update_current(job)
+    confirm = "/scheduled-runs/nautilus/confirm"
+    assert client.post(confirm, json=preview(pid, SERIES, explain=False)).status_code == 409
+    plan = preview(pid, SERIES, explain=False, local_rules=True)
+    assert client.post(confirm, json=plan).status_code == 200
+    assert default_store().get(job.id).config["local_rules"]
+
+
 def test_read_access_cannot_bind_or_backfill(project, client, monkeypatch):
     from src.api import security
 

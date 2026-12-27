@@ -16,7 +16,7 @@ from src.scheduled_research.models import (
     JobStatus,
     ScheduledResearchJob,
 )
-from src.scheduled_research.store import default_store
+from src.scheduled_research.store import _authored_revision, default_store
 
 from . import manual as manual_source
 from . import report
@@ -101,9 +101,13 @@ def _job_id(project_id: str, series: str) -> str:
     return f"nautilus_{project_id}_{series}"
 
 
-def _preview_due(project_id: str, series: str, now: datetime) -> datetime | None:
+def _preview_due(binding: Record, job: ScheduledResearchJob | None, now: datetime) -> datetime | None:
+    if binding["mode"] == "diagnostic":
+        return None
+    from src.scheduled_research.service import scheduler_status
+
+    require(scheduler_status()["executable"], "请先启用定时服务并解除研究暂停")
     # Updating consent keeps the receiver's original day and retry slot.
-    job = default_store().get(_job_id(project_id, series))
     if job and job.is_nautilus_review:
         return None if job.paused else datetime.fromtimestamp(job.next_run_at / 1000, timezone.utc)
     return _next_review(now)
@@ -137,14 +141,10 @@ def preview(
     binding = _selection(root, series, wait_for_source)
     require(not daily_model or binding["mode"] == "simulation", "每日一次模型解释仅适用于已接入模拟序列")
     now = now or datetime.now(timezone.utc)
-    due = None
     _check_project_mode(project_id, binding["mode"])
-    if binding["mode"] == "simulation":
-        from src.scheduled_research.service import scheduler_status
-
-        require(scheduler_status()["executable"], "请先启用定时服务并解除研究暂停")
-        due = _preview_due(project_id, series, now)
-    return dict(
+    current = default_store().get(_job_id(project_id, series))
+    due = _preview_due(binding, current, now)
+    plan: Record = dict(
         project_id=project_id,
         binding=binding,
         root_id=digest({"root": str(root)}),
@@ -154,15 +154,19 @@ def preview(
         next_run=due.isoformat() if due else None,
         research_date=(due.date() - DAY).isoformat() if due else None,
     )
+    if current and current.is_nautilus_review and _can_update(current.config, plan):
+        plan["replaces"] = _authored_revision(current)
+    return plan
+
+
+_CONSENT = ("model", "local_rules", "daily_model")
 
 
 def _can_update(current: Record, plan: Record) -> bool:
     if current["binding"].get("pending"):
         return not plan["binding"].get("pending")
-    return (
-        current["binding"] == plan["binding"]
-        and not current["model"] and not plan["model"]
-        and bool(current.get("daily_model")) != plan["daily_model"]
+    return current["binding"] == plan["binding"] and any(
+        current.get(key, False) != plan[key] for key in _CONSENT
     )
 
 
@@ -174,12 +178,12 @@ def _confirm_source(current: ScheduledResearchJob, job: ScheduledResearchJob) ->
         and current.project_id == job.project_id
         and current.config["root_id"] == job.config["root_id"]
         and current.config["binding"] in (_waiting(binding["series_id"]), binding)
-        and binding["mode"] == "simulation"
+        and (binding["mode"] == "simulation" or current.paused)
         and current.status != JobStatus.RUNNING
         and not current.delivery_channel,
         "任务不可用或已变化，请核对任务",
     )
-    current.config.update({key: job.config[key] for key in ("binding", "model", "local_rules", "daily_model")})
+    current.config.update({key: job.config[key] for key in ("binding", *_CONSENT)})
     current.prompt = job.prompt
     require(default_store().update_current(current), "任务已变化，请重新预览")
     return current
@@ -215,7 +219,7 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
             wait_for_source=pending, now=now,
         )
         require(digest(plan) == digest(expected), "预览已变化，请重新确认")
-        if current and current.is_nautilus_review and _can_update(current.config, plan):
+        if current and "replaces" in expected:
             with locked(_directory(job) / ".lock"):
                 return _confirm_source(current, job)
         default_store().create(job)
