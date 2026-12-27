@@ -180,12 +180,8 @@ def _factor_time(series: dict) -> int:
     return max(factor["published_at"], factor["effective_at"])
 
 
-def publish(
-    path: Path, instrument: dict, series: dict, rows: list[dict], *, native: Callable[..., dict] = _native
-) -> dict:
-    """Write and round-trip an unpublished staging directory. The caller seals its manifest."""
+def _validate_series(instrument: dict, series: dict) -> None:
     _validate_metadata(instrument, series)
-    mark = series["price_type"] == "mark"
     if instrument["id"] != f"{instrument['symbol']}.{instrument['venue']}" or not re.fullmatch(
         r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", instrument["id"]
     ):
@@ -196,6 +192,9 @@ def publish(
         raise ValueError("expected equity volume in shares")
     if not _decimal(instrument["multiplier"]) or series["price_type"] not in ("mark", "trade"):
         raise ValueError("invalid multiplier or series")
+
+
+def _index(rows: list[dict]) -> dict[int, dict]:
     indexed: dict[int, dict] = {}
     for source in rows:
         if source.keys() - _ROW or type(source["time"]) is not int:
@@ -203,21 +202,31 @@ def publish(
         t = source["time"]
         if source != indexed.setdefault(t, source):
             raise ValueError(f"conflicting candles at {t}")
-    duplicates = len(rows) - len(indexed)
+    return indexed
+
+
+def _missing(row: dict | None, mark: bool) -> str | None:
+    if row is None:
+        return "missing"
+    if row.get("confirmed") is not True:
+        return "unconfirmed"
+    if not mark and row.get("raw_volume") is None:
+        return "missing_volume"
+    if any(type(row[k]) is not int for k in ("published_at", "available_at") if k in row):
+        return "unknown_availability"
+    return None
+
+
+def _candles(instrument: dict, series: dict, indexed: dict) -> tuple[list, list, dict]:
+    mark = series["price_type"] == "mark"
     grid, closures = _calendar(instrument, series)
     factor_time = _factor_time(series)
     bars, details = [], []
     gaps: list[dict] = []
     for t, (close, trade_date) in grid.items():
         row = indexed.pop(t, None)
-        if row is None:
-            _gap(gaps, t, close, "missing")
-            continue
-        if row.get("confirmed") is not True:
-            _gap(gaps, t, close, "unconfirmed")
-            continue
-        if not mark and row.get("raw_volume") is None:
-            _gap(gaps, t, close, "missing_volume")
+        if reason := _missing(row, mark):
+            _gap(gaps, t, close, reason)
             continue
         expected = dict(
             instrument_id=instrument["id"],
@@ -232,8 +241,8 @@ def publish(
         with localcontext() as context:
             context.prec = 96
             bars.append(_bar(instrument, series, row, close))
-        published = row.get("published_at", close)
-        available = max(close, published, row.get("available_at", published), factor_time)
+        published = row.get("published_at", None if "available_at" in row else close)
+        available = max(close, published or close, row.get("available_at", close), factor_time)
         if available > close:
             _gap(gaps, t, close, "unavailable_at_close")
         details.append(
@@ -248,19 +257,28 @@ def publish(
         )
     if indexed:
         raise ValueError("candle outside calendar")
+    return bars, details, dict(expected=len(grid), closures=closures, gaps=gaps)
+
+
+def publish(
+    path: Path, instrument: dict, series: dict, rows: list[dict], *, native: Callable[..., dict] = _native
+) -> dict:
+    """Write and round-trip an unpublished staging directory. The caller seals its manifest."""
+    _validate_series(instrument, series)
+    indexed = _index(rows)
+    duplicates = len(rows) - len(indexed)
+    bars, details, quality = _candles(instrument, series, indexed)
     coverage = series.get("coverage", "complete")
     if coverage not in ("complete", "partial", "unavailable", "unknown"):
         raise ValueError("invalid coverage")
     if coverage != "complete":
-        _gap(gaps, series["start"], series["end"], coverage)
+        _gap(quality["gaps"], series["start"], series["end"], coverage)
     restored = native(path, instrument, series, rows=bars)
     if restored["bars"] != bars:
         raise ValueError("v2 Catalog round trip mismatch")
     (path / "details.json").write_bytes(_encode(details))
     return dict(
-        gaps=gaps,
-        closures=closures,
-        expected=len(grid),
+        **quality,
         actual=len(bars),
         duplicates=duplicates,
         checksum=checksum(bars),
@@ -284,14 +302,15 @@ def read(path: Path, instrument: dict, series: dict, metadata: dict, start: int,
         raise ValueError("snapshot identity mismatch")
     raw = verify_files(path, metadata)
     visible = {d["time"]: d for d in json.loads(raw) if start <= d["time"] < end and d["available_at"] <= cutoff}
-    eligible = [t for t, d in visible.items() if d["available_at"] <= d["close_time"]]
-    result = _native(path, instrument, series, replay=eligible)
+    eligible = {t for t, d in visible.items() if d["available_at"] <= d["close_time"]}
+    result = _native(path, instrument, series, replay=sorted(eligible))
     if checksum(result["bars"]) != metadata["checksum"]:
         raise ValueError("v2 Catalog values changed")
+    expected = [b for b in result["bars"] if b["time"] in eligible]
+    if result["engine"] != expected:
+        result.setdefault("engine_error", "v2 delivery values, timing or order mismatch")
     result["bars"] = [visible[b["time"]] | b for b in result["bars"] if b["time"] in visible]
     result["engine"] = [visible.get(b["time"], {}) | b for b in result["engine"]]
-    if [b["time"] for b in result["engine"]] != eligible:
-        result.setdefault("engine_error", "v2 delivery count or order mismatch")
     result["coverage"] = {key: metadata[key] for key in ("expected", "actual", "duplicates", "closures")}
     result["gaps"] = [
         dict(gap, start=max(gap["start"], start), end=min(gap["end"], end))

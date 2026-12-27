@@ -270,3 +270,36 @@ def test_sampled_source_never_claims_complete_coverage(tmp_path: Path) -> None:
     series = dict(TRADE, coverage="partial")
     meta = catalog.publish(tmp_path, BTC, series, [LAST])
     assert meta["gaps"] == [dict(start=MIDNIGHT - MINUTE, end=MIDNIGHT, reason="partial")]
+
+
+@V2
+def test_engine_close_time_checked_before_adding_catalog_metadata(tmp_path, monkeypatch):
+    meta = catalog.publish(tmp_path, BTC, TRADE, [LAST])
+    native = catalog._native
+
+    def early_close(*args, **kwargs):
+        result = native(*args, **kwargs)
+        result["engine"][0]["close_time"] -= MINUTE
+        return result
+
+    monkeypatch.setattr(catalog, "_native", early_close)
+    result = catalog.read(tmp_path, BTC, TRADE, meta, TRADE["start"], MIDNIGHT, MIDNIGHT)
+    assert result["engine_error"]
+    assert result["engine"][0]["close_time"] == MIDNIGHT - MINUTE
+    assert result["bars"][0]["close_time"] == MIDNIGHT
+
+
+@V2
+def test_unknown_timing_is_a_gap_and_local_observation_is_not_source_publication(tmp_path):
+    series = dict(TRADE, end=MIDNIGHT + 2 * MINUTE)
+    rows = [
+        dict(LAST, published_at=None),
+        dict(LAST, time=MIDNIGHT, available_at=None),
+        dict(LAST, time=MIDNIGHT + MINUTE, available_at=series["end"] + 1),
+    ]
+    meta = catalog.publish(tmp_path, BTC, series, rows)
+    result = catalog.read(tmp_path, BTC, series, meta, series["start"], series["end"], series["end"] + 1)
+    assert result["gaps"][0] == dict(start=TRADE["start"], end=MIDNIGHT + MINUTE, reason="unknown_availability")
+    assert result["engine"] == []
+    (bar,) = result["bars"]
+    assert bar["available_at"] == series["end"] + 1 and bar["published_at"] is None

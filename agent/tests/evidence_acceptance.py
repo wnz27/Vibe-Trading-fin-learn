@@ -73,7 +73,17 @@ def _expected(key: str, base: str, values, **kwargs) -> dict:
     bars = []
     for i in range(2880):
         o, h, low, c, v = values(i)
-        bars.append(dict(time=START + i * 60000, open=str(o), high=str(h), low=str(low), close=str(c), volume=str(v)))
+        bars.append(
+            dict(
+                time=START + i * 60000,
+                close_time=START + (i + 1) * 60000,
+                open=str(o),
+                high=str(h),
+                low=str(low),
+                close=str(c),
+                volume=str(v),
+            )
+        )
     return dict(
         snapshot_id=key,
         instrument=f"{base}-USDT-SWAP.OKX",
@@ -99,6 +109,7 @@ def _btc(store: EvidenceStore, directory: Path, context: dict) -> dict:
         trade["snapshot_id"],
         "BTC",
         _btc_expected,
+        fill=dict(sequence=23, time=START + 1381 * 60000),
         **{k: summary[k] for k in ("run_id", "path_id", "freeze_id", "strategy_version")},
     )
 
