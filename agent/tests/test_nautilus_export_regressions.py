@@ -476,6 +476,37 @@ def test_registration_cannot_follow_a_link_into_the_published_tree(daily):
     assert not (root / f"{run.name}.json").exists()
 
 
+def test_registration_cannot_write_absolute_paths_into_a_nested_publication(daily):
+    root, run, validation = daily
+    registry = run.parent / "private"
+    registry.mkdir()
+    root = root.rename(registry / "daily")
+    with pytest.raises(Invalid, match="发布区"):
+        register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
+    assert not (root / str(FIRST)).exists()
+
+
+@pytest.mark.parametrize("source", ["receipt", "run", "validation"])
+def test_backfill_rejects_private_evidence_relocated_into_publication(daily, source):
+    root, run, validation = daily
+    registry = run.parent / "private"
+    register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
+    receipt = registry / "daily" / str(FIRST) / f"{run.name}.json"
+    data = json.loads(receipt.read_bytes())
+    if source == "receipt":
+        receipt.symlink_to(receipt.rename(root / receipt.name))
+    else:
+        original = run if source == "run" else validation
+        data[source] = str(original.rename(root / original.name))
+        write(receipt, data)
+    result = json.loads(publish(root, "daily", FIRST, registry=registry).read_bytes())
+    assert result["status"] == "gap" and result["wealth_delta"] is None
+    assert str(root) not in json.dumps(result)
+    if source == "receipt":
+        with pytest.raises(Invalid, match="发布区"):
+            register(root, "daily", FIRST, registry, run, validation, exit_code=0, source="perp")
+
+
 def test_non_integer_event_sequence_cannot_be_published_as_a_day(replay):
     root, run = replay
     change_event(run, 598, sequence=598.0)

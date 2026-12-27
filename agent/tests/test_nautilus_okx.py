@@ -154,6 +154,24 @@ def test_waking_on_utc_boundary_captures_book_before_starting_closed_days(tmp_pa
     assert days == [date(2026, 1, 2), date(2026, 1, 3)]
 
 
+def test_okx_private_state_cannot_double_as_publication(tmp_path, monkeypatch):
+    import sys
+    from datetime import UTC, datetime
+    from src.nautilus_daily import okx_daily
+
+    root = tmp_path / ".btc-okx"
+    now = datetime(2026, 1, 4, tzinfo=UTC)
+    monkeypatch.setattr(okx_daily, "datetime", type("Clock", (datetime,), {"now": staticmethod(lambda tz: now)}))
+    monkeypatch.setattr(okx, "quote", lambda hour: [hour + 2, "10", "11", "OKX"])
+    monkeypatch.setattr(sys, "argv", [
+        "okx_daily", "--root", str(root), "--registry", str(tmp_path),
+        "--series", "btc", "--first", "2026-01-02", "--validation", str(tmp_path / "proof"),
+    ])
+    with pytest.raises(ValueError, match="发布区"):
+        okx_daily.main()
+    assert not root.exists()
+
+
 def test_manual_run_stops_at_selected_close_and_never_captures_a_late_book(tmp_path, monkeypatch):
     import sys
     from datetime import UTC, date, datetime

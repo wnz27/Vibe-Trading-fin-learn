@@ -20,7 +20,7 @@ from .contract import (
     require,
     start,
 )
-from .exporter import publish
+from .exporter import publish, receipt_dir
 
 
 OPEN = timedelta(minutes=10)
@@ -113,7 +113,7 @@ def _advance(path: Path, root: Path, series: str, registry: Path, now: datetime,
     if "binding" not in state:
         # Skip dates before a source existed, but keep any receipts missed during sleep.
         while planned < _first(now):
-            folder = registry / series / str(planned.date() - DAY)
+            folder = receipt_dir(root, registry, series, planned.date() - DAY)
             if any(folder.glob("*.json")):
                 break
             planned += DAY

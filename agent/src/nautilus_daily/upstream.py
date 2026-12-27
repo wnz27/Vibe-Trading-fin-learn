@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .contract import DAY, Invalid, identifier, read_binding, require
-from .exporter import attempt_path, register, require_private_inputs
+from .exporter import attempt_path, receipt_dir, register, require_private_inputs
 
 
 def _preflight(args: argparse.Namespace) -> None:
@@ -77,11 +77,11 @@ def _produce_once(args: argparse.Namespace, day: date) -> tuple[int, Path]:
 
 def _run(args: argparse.Namespace, day: date) -> int:
     _preflight(args)
+    folder = receipt_dir(args.root, args.registry, args.series, day)
     args.registry.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(args.registry / f".{args.series}.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        folder = args.registry / args.series / str(day)
         require(not any(folder.glob("*.json")), "当日已有成功结束登记，请勿重复启动")
         code, run = _produce_once(args, day)
         if code:

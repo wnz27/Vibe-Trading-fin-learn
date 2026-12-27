@@ -7,7 +7,13 @@ from pathlib import Path
 
 from . import exporter, okx, upstream
 from .contract import DAY, identifier, parse_record, read_binding, require, start
-from .exporter import _commit, _registered, attempt_path, require_private_inputs
+from .exporter import _commit, _registered, attempt_path, receipt_dir, require_private_inputs
+
+
+def _private_state(root: Path, registry: Path, series: str, proof: Path) -> Path:
+    state = registry / f".{identifier(series)}-okx"
+    require_private_inputs(root, registry, proof, state, state / "quotes", state / "market", state / "runs")
+    return state
 
 
 def capture(state: Path, now: datetime) -> None:
@@ -35,9 +41,8 @@ def _prepare(state: Path, day: date, first: date) -> None:
 def process(root: Path, registry: Path, series: str, proof: Path, first: date, day: date) -> None:
     """Retry public acquisition separately from the once-only engine attempt."""
     require(first <= day < datetime.now(UTC).date(), "研究日不在已结束区间")
-    require_private_inputs(root, registry, proof)
-    state = registry / f".{identifier(series)}-okx"
-    if any((registry / series / str(day)).glob("*.json")):
+    state = _private_state(root, registry, series, proof)
+    if any(receipt_dir(root, registry, series, day).glob("*.json")):
         return
     require(not attempt_path(registry, series, day).exists(), "已有研究尝试，请核对退出记录")
     from .okx_replay import PATH_ID, check_history, digest, validated
@@ -45,7 +50,7 @@ def process(root: Path, registry: Path, series: str, proof: Path, first: date, d
     validated(proof)
     previous = None
     if day > first:
-        previous = _registered(read_binding(root, series), day - DAY, registry, None)
+        previous = _registered(root, read_binding(root, series), day - DAY, registry, None)
         days = (first + i * DAY for i in range((day - first).days))
         check_history(previous, first, {str(d): digest(state / "market" / f"{d}.json") for d in days})
     _prepare(state, day, first)
@@ -89,8 +94,7 @@ def main() -> None:
     parser.add_argument("--first", type=date.fromisoformat, required=True)
     parser.add_argument("--through", type=date.fromisoformat, help="Run once through this UTC day and publish it")
     args = parser.parse_args()
-    require_private_inputs(args.root, args.registry, args.validation)
-    state = args.registry / f".{identifier(args.series)}-okx"
+    state = _private_state(args.root, args.registry, args.series, args.validation)
     now = datetime.now(UTC)
     if args.through:
         require(args.first <= args.through < now.date(), "研究日不在已结束区间")

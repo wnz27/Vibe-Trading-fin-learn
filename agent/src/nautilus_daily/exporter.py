@@ -150,8 +150,20 @@ def require_private_inputs(root: Path, *paths: Path | None) -> None:
     published = root.resolve()
     require(
         all(not path.resolve().is_relative_to(published) for path in paths if path is not None),
-        "发布区与原始运行、校验文件和登记须分离",
+        "发布区与原始运行、校验文件和登记须分离（含链接）",
     )
+
+
+def receipt_dir(root: Path, registry: Path, series: str, day: date) -> Path:
+    """Check the actual destination even when the registry contains the publication root."""
+    directory = registry / identifier(series) / day.isoformat()
+    require_private_inputs(root, registry, directory)
+    return directory
+
+
+def _read_receipt(root: Path, path: Path) -> Record:
+    require_private_inputs(root, path)
+    return parse_record(path.read_bytes())
 
 
 def _binding(root: Path, series: str, source: str, run: Path, path_id: str) -> Record:
@@ -422,7 +434,8 @@ def register(
         bind_path: Optional strategy path for a first binding.
     """
     require(exit_code == 0, "研究未成功结束")
-    require_private_inputs(root, registry, run, validation)
+    directory = receipt_dir(root, registry, series, day)
+    require_private_inputs(root, run, validation)
     binding = _registration_binding(root, series, source, run, bind_path)
     require(
         binding["source_task"] == source and binding["series_id"] == series,
@@ -434,11 +447,11 @@ def register(
         and receipt["end"] >= int(start(day + DAY).timestamp()) * 10**9,
         "研究区间未覆盖目标日",
     )
-    target = registry / series / day.isoformat() / f"{identifier(run.name)}.json"
+    target = directory / f"{identifier(run.name)}.json"
     try:
         _commit(target, receipt)
     except FileExistsError:
-        require(parse_record(target.read_bytes()) == receipt, "结束登记冲突")
+        require(_read_receipt(root, target) == receipt, "结束登记冲突")
     # The first visible descriptor must already have an upstream receipt.
     if bind_path is not None:
         _publish_binding(root, binding)
@@ -449,10 +462,9 @@ def attempt_path(registry: Path, series: str, day: date) -> Path:
     return registry / f".{series}-{day}.attempt"
 
 
-def _registered(binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
-    candidates = list(
-        (registry / binding["series_id"] / day.isoformat()).glob("*.json")
-    )
+def _registered(root: Path, binding: Record, day: date, registry: Path, run_id: str | None) -> Path:
+    directory = receipt_dir(root, registry, binding["series_id"], day)
+    candidates = list(directory.glob("*.json"))
     if not candidates:
         marker = attempt_path(registry, binding["series_id"], day)
         if marker.is_file() and not marker.is_symlink():
@@ -464,11 +476,13 @@ def _registered(binding: Record, day: date, registry: Path, run_id: str | None) 
         candidates = [path for path in candidates if path.stem == selected]
     require(candidates, "未收到成功结束登记")
     require(len(candidates) == 1, "存在多个候选运行")
-    receipt = parse_record(candidates[0].read_bytes())
+    receipt = _read_receipt(root, candidates[0])
     run = Path(receipt["run"])
+    validation = Path(receipt["validation"])
+    require_private_inputs(root, run, validation)
     require(
         run.name == candidates[0].stem
-        and receipt == _seal(run, binding, day, Path(receipt["validation"])),
+        and receipt == _seal(run, binding, day, validation),
         "来源与结束登记不一致",
     )
     return run
@@ -524,7 +538,7 @@ def publish(
     provenance: Record = {"warnings": [DIAGNOSTIC] if diagnostic else []}
     try:
         if registry is not None:
-            run = _registered(binding, day, registry, run_id)
+            run = _registered(root, binding, day, registry, run_id)
         assert run is not None
         with localcontext() as ctx:
             ctx.prec = 96
