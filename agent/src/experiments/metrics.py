@@ -278,10 +278,13 @@ def difference(original: dict, replay: dict) -> dict | None:
         for left, right in (
             (_business(a["events"]), _business(b["events"])),
             (a["minutes"], b["minutes"]),
+            (a.get("lifecycle", ()), b.get("lifecycle", ())),
         ):
             for x, y in zip_longest(left, right):
                 if x != y:
                     first = x or y
+                    if (x is None or y is None) and "kind" in first:
+                        x, y = (x or {}).get("kind"), (y or {}).get("kind")
                     changes.append(
                         dict(
                             path_id=key,

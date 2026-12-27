@@ -64,6 +64,7 @@ def versions() -> dict:
 
 
 def validate(store: EvidenceStore, project: str, plan: dict) -> None:
+    """Validate the approved environment, parameters and input grants before running."""
     require(
         plan["versions"] == versions()
         and plan["rules"] == v2_template.RULES
@@ -129,6 +130,7 @@ def path_result(directory: Path, state: dict, market: dict, arm: str, *, seal: s
 
 
 def run_path(store: EvidenceStore, project: str, state: dict, market: dict, arm: str, directory: Path) -> str:
+    """Execute one frozen path and return its independently verified seal."""
     manifests = inputs.load(store, project, market, verify=True)
     parameters = strategy(directory.parent.parent / state["freeze_id"], state["plan"], generate=False)["parameters"]
     request = dict(
@@ -143,3 +145,34 @@ def run_path(store: EvidenceStore, project: str, state: dict, market: dict, arm:
     result = _call(request)
     (directory / "result.json").write_text(canonical_json(result))
     return path_result(directory, state, market, arm)[1]
+
+
+def _lifecycle(folder: Path, end: int):
+    """Compare native transitions locally. Never expose native IDs or free-form rejection text."""
+    ids: dict[str, dict[str, int]] = {"order": {}, "trade": {}}
+    with (folder / "events.jsonl").open() as stream:
+        for event in map(json.loads, stream):
+            for name, identifiers in ids.items():
+                if name in event:
+                    event[name] = identifiers.setdefault(event[name], len(identifiers) + 1)
+            # Engine diagnostics may include native IDs. The published event
+            # already carries the verified business reason for a rejection.
+            if event["kind"].startswith("Order"):
+                event.pop("reason", None)
+            event["time"] = event["ts"] // 1_000_000
+            yield event
+    terminal = parse_record((folder / "terminal.json").read_bytes())
+    terminal["pending"] = {str(ids["order"][key]): role for key, role in terminal["pending"].items()}
+    yield dict(time=end, terminal=terminal)
+
+
+def compare_archives(before: Path, after: Path, original: dict, replay: dict) -> dict | None:
+    """Compare private lifecycle and terminal state alongside the published result."""
+
+    def enriched(folder: Path, archive: dict) -> dict:
+        paths = {
+            key: dict(path, lifecycle=_lifecycle(folder / key, path["end"])) for key, path in archive["paths"].items()
+        }
+        return dict(paths=paths, comparisons=archive["comparisons"])
+
+    return metrics.difference(enriched(before, original), enriched(after, replay))

@@ -1,8 +1,12 @@
 """Synthetic OKX development data for the P3 worked example. No exchange credentials."""
 
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from src.nautilus_daily.okx import DAY, FILTERS, HOUR, definition
+
+if TYPE_CHECKING:
+    from src.evidence.store import EvidenceStore
 
 BEGIN = 1767312000000  # 2026-01-02 00:00 UTC
 END = BEGIN + DAY
@@ -68,7 +72,7 @@ def market(base: str) -> tuple[dict, list]:
     ]
 
 
-def publish(store, project: str, base: str) -> str:
+def publish(store: "EvidenceStore", project: str, base: str) -> str:
     """Publish five independent P2 snapshots and return the trade snapshot id."""
     instrument, streams = market(base)
     ids = {}

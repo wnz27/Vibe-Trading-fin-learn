@@ -32,7 +32,7 @@ const [btc, eth] = ["BTC", "ETH"].map(symbol => ({
 }));
 const question = "Do three maker entries cut fees without losing quantity?";
 const plan = {
-  question, source: {}, hypothesis: "Maker entries save fees", criteria: "Completion A ≥ B and cost A < B",
+  question, definition: "idea-hash", source: {}, hypothesis: "Maker entries save fees", criteria: "Completion A ≥ B and cost A < B",
   template: "v2", parameters: { maker: "0.00014", parts: 5 }, defaults: { maker: "0.00014", parts: 5 }, rules: {},
   evidence: { support: [], against: [{ note_id: "note_2", revision: 1, text: "Missed tier 3", available_at: "2026-01-02" }],
     unknown: [], scope: "Filed notes" },
@@ -40,7 +40,7 @@ const plan = {
     inputs: [{ purpose: "trade", ...item, checksum: "hash" }] })),
   issues: [], changes: [], reason: "",
 };
-const draft = { experiment_id: "exp", question, revision: 1, fingerprint: "f1", status: "draft", plan,
+const draft = { experiment_id: "exp", question, revision: 1, plan_revision: "note_plan_r1", fingerprint: "f1", status: "draft", plan,
   comparisons: {}, paths: {}, progress: {}, notes: [] };
 
 async function open(load: (url: URL, data?: Record<string, unknown>) => unknown, experiments: unknown[] = []) {
@@ -50,7 +50,8 @@ async function open(load: (url: URL, data?: Record<string, unknown>) => unknown,
       project: { project_id: project, name: "Study", status: "active" }, notes: [], ideas: [], links: [],
     });
     if (url.pathname === base + "/experiments" && !options.body) return Response.json({ experiments, choices: [btc, eth] });
-    return Response.json(await load(url, options.body ? JSON.parse(String(options.body)) : undefined));
+    const result = await load(url, options.body ? JSON.parse(String(options.body)) : undefined);
+    return result instanceof Response ? result : Response.json(result);
   });
   render(<MemoryRouter initialEntries={["/projects/" + project]}>
     <Routes><Route path="/projects/:projectId" element={<Projects />} /></Routes>
@@ -60,6 +61,31 @@ async function open(load: (url: URL, data?: Record<string, unknown>) => unknown,
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("opens the cited note revision and rejects mismatched versions and unsafe news links", async () => {
+  const note = { note_id: "note_a", revision: 1, revision_id: "note_a_r1", identity_hash: "first", text: "Marked cost" };
+  const news = { source: "Wire", snapshot_id: "news", text: "Changed fees", url: "https://example.org/article" };
+  const panel = await open(url => {
+    if (url.pathname.startsWith(base + "/experiments/sources/")) {
+      const revision_id = url.pathname.split("/").at(-1);
+      return { revision_id, identity_hash: "first", subject: "Research",
+        content: revision_id === "note_a_r1" ? "First version" : "Invalid body" };
+    }
+    return { ...draft, plan: { ...plan, evidence: { ...plan.evidence,
+      support: [note, { ...note, revision: 2, revision_id: "note_a_r2", identity_hash: "second" }],
+      against: [news, { ...news, url: "javascript:alert(1)" }],
+    } } };
+  });
+  fireEvent.change(await panel.findByLabelText("Research question"), { target: { value: question } });
+  fireEvent.click(panel.getByRole("button", { name: "Draft plan" }));
+  const [first, second] = await panel.findAllByText("View source");
+  fireEvent.click(first);
+  expect(await panel.findByText("First version")).toBeVisible();
+  fireEvent.click(second);
+  expect(await panel.findByRole("alert")).toHaveTextContent("Gap");
+  expect(panel.queryByText("Invalid body")).toBeNull();
+  expect(panel.getByRole("link")).toHaveAttribute("href", news.url);
+});
 
 it("records the question and counterevidence without sending an approval", async () => {
   const writes: unknown[] = [];
@@ -77,7 +103,7 @@ it("records the question and counterevidence without sending an approval", async
 
 it("locks approval while editing and sends only the latest fingerprint on confirmation", async () => {
   const writes: unknown[] = [];
-  const revised = { ...draft, revision: 2, fingerprint: "f2",
+  const revised = { ...draft, revision: 2, plan_revision: "note_plan_r2", fingerprint: "f2",
     plan: { ...plan, parameters: { maker: "0.00016", parts: 5 }, changes: ["0.00014 → 0.00016"] } };
   const panel = await open((url, body) => {
     writes.push([url.pathname, body]);
@@ -93,6 +119,8 @@ it("locks approval while editing and sends only the latest fingerprint on confir
   fireEvent.change(panel.getByLabelText("Reason for revision"), { target: { value: "Use revised fees" } });
   fireEvent.click(panel.getByRole("button", { name: "Save revision" }));
   expect(await panel.findByText("0.00014 → 0.00016")).toBeVisible();
+  expect(panel.getByText(/Plan revision/)).toHaveTextContent("note_plan_r2");
+  expect(panel.getByText(/Hypothesis definition/)).toHaveTextContent("idea-hash");
   expect(writes[1]).toEqual([base + "/experiments/exp/revise", {
     question, revision: 1, fingerprint: "f1", snapshots: ["BTC-1", "ETH-1"],
     reason: "Use revised fees", parameters: { maker: "0.00016", parts: 5 },
@@ -103,6 +131,19 @@ it("locks approval while editing and sends only the latest fingerprint on confir
 });
 
 const original = { ...draft, status: "complete", run_id: "old", report_revision: "report@1", report: "Original report" };
+
+it.each([
+  "ETH-B · run_" + "a".repeat(32) + " 原始账本或结束凭据损坏",
+  "BTC-USDT-SWAP.OKX A/B · trade · " + "b".repeat(64) + " 缺失、损坏或已撤权",
+  "A/B · 原版 strategy " + "c".repeat(64) + " 缺失或损坏",
+])("reports the damaged original on reproduction and keeps its report available · %s", async detail => {
+  const panel = await open(url => url.pathname.endsWith("/reproduce")
+    ? Response.json({ detail }, { status: 409 }) : original, [original]);
+  fireEvent.change(await panel.findByLabelText("Plans and runs"), { target: { value: "exp/1/old" } });
+  fireEvent.click(await panel.findByRole("button", { name: "Reproduce this version" }));
+  expect(await panel.findByRole("alert")).toHaveTextContent(detail);
+  expect(panel.getByRole("button", { name: "Export report" })).toBeEnabled();
+});
 
 it("pins archive reads to the selected run, ignores late replies and never starts a replay on selection", async () => {
   const late = Promise.withResolvers<unknown>();
@@ -205,21 +246,31 @@ it("steps across same-time events without revealing future fills and attaches no
   expect(panel.getByText("本批样本不支持")).toBeVisible();
 });
 
-it("drills into the exact paired fills and excludes other signals and exits", async () => {
+it("counts each trade once in drilldowns while preserving duplicate notifications in replay", async () => {
+  const first = { ...fill, leg: "entry", role: "maker", trade_id: "t1", fee: "0.08316" };
   const fills = [
-    { ...fill, leg: "entry", role: "maker", fee: "0.08316" },
-    { ...fill, leg: "entry", role: "maker", sequence: 5, signal_id: "excluded", fee: "0.123" },
-    { ...fill, leg: "exit", role: "maker", sequence: 6, fee: "0.123" },
+    first, { ...first, sequence: 5 },
+    { ...first, trade_id: "t2", sequence: 6, fee: "0.056" },
+    { ...first, trade_id: "t3", sequence: 7, fee: "0.084" },
+    { ...first, trade_id: "t4", sequence: 8, signal_id: "excluded", fee: "0.123" },
+    { ...first, trade_id: "t5", leg: "exit", sequence: 9, fee: "0.123" },
   ];
-  const panel = await open(() => ({
+  const panel = await open(url => url.pathname.endsWith("/bars") ? candles() : ({
     ...report, paths: { ...report.paths, "BTC-A": { ...report.paths["BTC-A"], events: fills } },
   }), [original]);
   fireEvent.change(await panel.findByLabelText("Plans and runs"), { target: { value: "exp/1/old" } });
   const paired = within(await panel.findByRole("table", { name: "BTC · Matched entries" }));
+  fireEvent.click(paired.getByRole("button", { name: "A · Fills · 3" }));
+  const trades = within(panel.getByRole("region", { name: "BTC · Matched entries · A · Fills" }));
+  expect(trades.getAllByRole("button", { name: /trade_id/ })).toHaveLength(3);
   fireEvent.click(paired.getByRole("button", { name: "A · Fees per 10,000 · 1.4" }));
   const events = within(panel.getByRole("region", { name: "BTC · Matched entries · A · Fees per 10,000" }));
   expect(events.getByRole("button", { name: /0.08316/ })).toHaveTextContent(signal);
   expect(events.queryByText(/0.123/)).toBeNull();
+  fireEvent.click(events.getByRole("button", { name: /#4.*trade_id t1/ }));
+  const replay = within(await screen.findByRole("dialog", { name: "Vela · BTC" }));
+  fireEvent.click(await replay.findByRole("button", { name: "Next event" }));
+  expect(replay.getByRole("button", { current: "step" })).toHaveTextContent(/A #5.*trade_id t1/);
 });
 
 it("refuses the wrong market snapshot rather than guessing an event", async () => {

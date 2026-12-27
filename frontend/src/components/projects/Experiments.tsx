@@ -8,7 +8,7 @@ import { ExperimentReport } from "./ExperimentReport";
 import { ApiError, request } from "@/lib/api";
 import { downloadBlob } from "@/lib/download";
 import { span, utc } from "@/lib/evidence";
-import { instruments, type Experiment, type Run, type Snapshot, type Source, type Summary } from "@/lib/experiments";
+import { instruments, type Citation, type Experiment, type Run, type Snapshot, type Source, type Summary } from "@/lib/experiments";
 import { errorText } from "@/lib/projects";
 import "@/i18n/experiments";
 
@@ -23,10 +23,16 @@ function keyOf(item: Run) {
   return [item.experiment_id, item.revision, item.run_id].join("/");
 }
 
+// Only publish diagnostics with a known-safe path or snapshot reference.
+const diagnostics = [
+  /^(?:BTC|ETH)-[AB] · run_[a-f0-9]{32} 原始账本或结束凭据损坏$/,
+  /^(?:BTC|ETH)-USDT-SWAP\.OKX A\/B · (?:trade|mark|book|funding|warmup) · [a-f0-9]{64} 缺失、损坏或已撤权$/,
+  /^A\/B · 原版 (?:template|strategy|runner) [a-f0-9]{64} 缺失或损坏$/,
+  /^(?:A\/B · 原版策略参数变化或缺失|引擎、依赖、模板或分析版本变更，需新修订|方案已变更，请重新核对|请仅提交脱敏的研究文本)$/,
+];
+
 function message(error: unknown, fallback: string) {
-  // Only publish diagnostics with a known-safe path or snapshot reference.
-  if (error instanceof ApiError && error.status === 409 &&
-      /^(?:(?:BTC|ETH)-USDT-SWAP\.OKX A\/B · (?:trade|mark|book|funding|warmup) · [a-f0-9]{64} 缺失、损坏或已撤权|A\/B · 原版 (?:(?:template|strategy|runner) [a-f0-9]{64} 缺失或损坏)|A\/B · 原版策略参数变化或缺失|引擎、依赖、模板或分析版本变更，需新修订|方案已变更，请重新核对|请仅提交脱敏的研究文本)$/.test(error.message)) return error.message;
+  if (error instanceof ApiError && error.status === 409 && diagnostics.some(rule => rule.test(error.message))) return error.message;
   return errorText(error, fallback);
 }
 
@@ -107,13 +113,48 @@ function Draft({ source, choices, edit, cancel, save }: Pick<Props, "source"> & 
   </form>;
 }
 
+function CitationSource({ item, project }: { item: Citation; project: string }) {
+  const { t } = useTranslation("experiments");
+  const [expanded, show] = useState(false);
+  const [note, setNote] = useState<{ subject: string; content: string } | null>();
+  const link = "text-xs text-primary underline";
+  const pid = encodeURIComponent(project);
+  if (item.filed_reference) return <Link className={link} target="_blank" rel="noopener noreferrer"
+    to={"/projects/" + pid + "?note=" + encodeURIComponent(item.filed_reference)}>{t("viewSource")}</Link>;
+  if (!item.note_id) return item.url && /^https?:\/\//i.test(item.url) ?
+    <a className={link + " break-all"} href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a> : null;
+
+  async function toggle() {
+    show(!expanded);
+    if (expanded || note) return;
+    const url = "/api/projects/" + pid + "/experiments/sources/" + encodeURIComponent(item.revision_id);
+    try {
+      const result = await request<{ revision_id: string; identity_hash: string; subject: string; content: string }>(url, { cache: "no-store" });
+      setNote(result.revision_id === item.revision_id && result.identity_hash === item.identity_hash ? result : null);
+    } catch {
+      setNote(null);
+    }
+  }
+  return <>
+    <button className={link} aria-expanded={expanded} onClick={toggle}>{t("viewSource")}</button>
+    {expanded && (note === null ? <p className="text-warning" role="alert">{t("gap")} · {item.revision_id}</p> : !note ? <progress /> :
+      <div className="max-h-60 overflow-auto break-words rounded-md border p-2 text-xs">
+        <strong>{note.subject} · {item.revision_id}</strong>
+        <p className="whitespace-pre-wrap">{note.content}</p>
+      </div>)}
+  </>;
+}
+
 function Plan({ detail, project }: { detail: Experiment; project: string }) {
   const { t } = useTranslation("experiments");
   const { plan } = detail;
   const { evidence } = plan;
   return <section className="space-y-3">
     <h3 className="text-base font-semibold">{plan.question} · r{detail.revision}</h3>
-    <p className="break-all text-xs text-muted-foreground">{detail.idea_id} · {t("template")} · {plan.template} · SHA-256 {detail.fingerprint}</p>
+    <div className="break-all text-xs text-muted-foreground">
+      <p>{t("revision")} · {detail.plan_revision} · {t("template")} · {plan.template} · SHA-256 {detail.fingerprint}</p>
+      <p>{t("definition")} · {detail.idea_id} · SHA-256 {plan.definition}</p>
+    </div>
     {plan.source.filed_reference && <p className="break-all text-xs">
       {t("source")} · {plan.source.filed_reference} · {plan.source.snapshot_id}
       {plan.source.origin !== plan.source.snapshot_id && <> · {t("original")} · {plan.source.origin}</>}
@@ -132,16 +173,13 @@ function Plan({ detail, project }: { detail: Experiment; project: string }) {
         {evidence[key].map((item, i) => <div key={i}>
           <p>{item.text}</p>
           <p className="break-all text-xs text-muted-foreground">
-            {[item.source, item.instrument, item.note_id || item.snapshot_id, item.run_id, item.event_id, item.url,
+            {[item.source, item.instrument, item.note_id || item.snapshot_id, item.run_id, item.event_id,
               "r" + item.revision, item.available_at, item.line && "L" + item.line].filter(Boolean).join(" · ")}
             {item.after_cutoff && <strong className="text-warning"> · {t("late")}</strong>}
             {evidence.selected?.some(c => c.revision_id === item.revision_id && c.line === item.line && c.text === item.text)
               && <span> · {t("cited")}</span>}
-            {item.note_id && <> · <Link target="_blank" rel="noopener noreferrer" className="text-primary underline"
-              to={"/projects/" + encodeURIComponent(project) + "?note=" + encodeURIComponent(item.filed_reference || item.note_id)}>
-              {t("viewSource")}
-            </Link></>}
           </p>
+          <CitationSource key={item.revision_id + item.identity_hash} item={item} project={project} />
         </div>)}
       </div>)}
     </div>

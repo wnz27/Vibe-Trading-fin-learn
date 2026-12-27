@@ -45,8 +45,13 @@ function Table({ base, scope, result, paths, open }: {
   const name = base + " · " + t(scope);
   const label = (key: string) => t(aliases[key] ?? key, { defaultValue: key });
   const included = new Set(result.included);
+  const trades = new Set<string>();
   const rows = selected?.path.events.filter(event => {
     if (!related[selected.metric].includes(event.kind)) return false;
+    if (event.kind === "fill" && event.trade_id) {
+      if (trades.has(event.trade_id)) return false;
+      trades.add(event.trade_id);
+    }
     if (scope === "paired" && (!event.signal_id || !included.has(event.signal_id))) return false;
     if (event.leg && event.leg !== (prefix === "exit_" ? "exit" : "entry")) return false;
     if (prefix.startsWith("tier") && prefix !== "tier" + event.tier + "_") return false;

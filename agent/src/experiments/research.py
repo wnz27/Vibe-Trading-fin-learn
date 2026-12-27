@@ -166,17 +166,15 @@ def _prior(store: EvidenceStore, project: str, data: dict, selected: dict, sides
         instrument = comparison["instrument"]
         if instrument not in selected or not comparison["included"]:
             continue
-        start = lines.index("### 同信号入场", lines.index(f"## {base} · OKX 永续"))
-        for field, label in (
-            ("fee_per_10000", "每万元入场手续费"),
-            ("completion", "目标数量完成率 (%)"),
-        ):
+        for field in ("fee_per_10000", "completion"):
             delta = comparison["paired"]["delta"][field]
             if delta is None or (field == "completion" and Decimal(delta) >= 0):
                 continue
             side = "support" if field == "fee_per_10000" and Decimal(delta) < 0 else "against"
-            line = next(i for i in range(start, len(lines)) if lines[i].startswith(f"| {label} |"))
-            item = _citation(note, line + 1, f"{base} · 同信号 A / B / A−B {lines[line]}")
+            line = links["metric_lines"][base][field]
+            if not 1 <= line <= len(lines):
+                raise ValueError("报告引用行丢失")
+            item = _citation(note, line, f"{base} · 同信号 A / B / A−B {lines[line-1]}")
             sides[side].append(
                 dict(
                     item,

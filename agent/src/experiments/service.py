@@ -13,6 +13,10 @@ from src.projects.store import canonical_json, idea_definition_sha256, now_iso
 from . import execution, inputs, metrics, planning, report
 
 
+def _arms(market: dict) -> tuple[tuple[str, str], ...]:
+    return tuple((arm, market["rules"]["base"] + "-" + arm) for arm in ("A", "B"))
+
+
 class Experiment:
     """One project-local revision series. Writers serialize per experiment, readers never start work."""
 
@@ -118,21 +122,16 @@ class Experiment:
                 state = experiment._read(int(record.stem))
                 for run in state.get("runs", [{}]):
                     record_summary = state | run
-                    rows.append(
-                        {
-                            k: record_summary[k]
-                            for k in (
-                                "experiment_id",
-                                "revision",
-                                "question",
-                                "status",
-                                "created_at",
-                                "run_id",
-                                "original_run_id",
-                            )
-                            if k in record_summary
-                        }
+                    fields = (
+                        "experiment_id",
+                        "revision",
+                        "question",
+                        "status",
+                        "created_at",
+                        "run_id",
+                        "original_run_id",
                     )
+                    rows.append({k: record_summary[k] for k in fields if k in record_summary})
         return dict(
             experiments=sorted(rows, key=lambda x: x["created_at"], reverse=True),
             choices=planning.inventory(self.store, self.project),
@@ -254,7 +253,7 @@ class Experiment:
             status="running",
             seals={},
             notes=[],
-            progress={base + "-" + arm: "pending" for base in ("BTC", "ETH") for arm in ("A", "B")},
+            progress={key: "pending" for market in state["plan"]["markets"] for _, key in _arms(market)},
         )
         if original:
             run["original_run_id"] = original["run_id"]
@@ -262,8 +261,7 @@ class Experiment:
         state["status"] = "running"
         self._save(state)
         for market in state["plan"]["markets"]:
-            for arm in ("A", "B"):
-                key = market["rules"]["base"] + "-" + arm
+            for arm, key in _arms(market):
                 if market["gaps"]:
                     run["progress"][key] = " · ".join(market["gaps"])
                     continue
@@ -300,8 +298,7 @@ class Experiment:
         comparisons: dict = {}
         for market in state["plan"]["markets"]:
             base = market["rules"]["base"]
-            for arm in ("A", "B"):
-                key = base + "-" + arm
+            for arm, key in _arms(market):
                 if key not in run["seals"]:
                     if run["progress"][key] in ("running", "pending"):
                         run["progress"][key] = "执行中断，缺少已核验回执"
@@ -326,7 +323,9 @@ class Experiment:
         )
         run["status"] = "complete" if len(comparisons) == 2 else "incomplete" if paths else "failed"
         if original:
-            run["difference"] = metrics.difference(original, result)
+            run["difference"] = execution.compare_archives(
+                self.root / original["run_id"], self.root / run["run_id"], original, result
+            )
         outcome = run["status"]
         state["status"] = run["status"] = "incomplete"
         self._save(state)
@@ -335,7 +334,7 @@ class Experiment:
         self._save(state)
         return self.detail(state["revision"], run["run_id"])
 
-    def selected(self, action: str, revision: int, fingerprint: str, run_id: str, **note: Any) -> dict:
+    def apply_run_action(self, action: str, revision: int, fingerprint: str, run_id: str, **note: Any) -> dict:
         """Apply an explicit action to one version and one existing run."""
         with locked(self.root / ".lock"):
             state = self._read(revision)
@@ -378,8 +377,7 @@ class Experiment:
             execution.validate(self.store, self.project, state["plan"])
             execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False)
             for market in state["plan"]["markets"]:
-                for arm in ("A", "B"):
-                    key = market["rules"]["base"] + "-" + arm
+                for arm, key in _arms(market):
                     try:
                         execution.path_result(self.root / run_id / key, state, market, arm, seal=run["seals"][key])
                     except (ValueError, OSError, KeyError, TypeError, ArithmeticError):

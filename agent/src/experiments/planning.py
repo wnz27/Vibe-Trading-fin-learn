@@ -35,6 +35,13 @@ def public_text(text: str) -> str:
 def issues(question: str) -> list[str]:
     """List unsupported requests without authorizing a different experiment."""
     missing = []
+    if re.search(r"(?:[一二四五六七八九十]|(?<![0-9])(?:[0124-9]|[1-9][0-9]+))\s*档", question):
+        missing.append("首版只比较三档挂单与一笔主动入场，不支持指定其他档数")
+    symbols = re.findall(r"(?<![a-z])[A-Z]{2,10}(?![a-z])", question)
+    if set(symbols) - {"BTC", "ETH", "USDT", "SWAP", "OKX", "ATR", "EMA", "IOC", "A", "B"} or re.search(
+        r"\b(?:sol|doge|xrp|bnb|ada|ltc|trx|bch)\b|期权|季度合约|币本位|均线交叉|网格|套利", question, re.I
+    ):
+        missing.append("首版标的和信号仅支持 BTC、ETH 的 OKX USDT 永续短线动量")
     if not re.search(r"三档|挂单|maker|post.only|tranche", question, re.I):
         missing.append("首版需明确三档只挂单与一次主动入场对照")
     if not re.search(r"费|成本|成交|完成率|fee|cost|fill", question, re.I):

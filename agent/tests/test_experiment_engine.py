@@ -1,7 +1,9 @@
 """Run with the isolated v2 interpreter (--noconftest), without network access."""
 
 import json
+from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -11,12 +13,14 @@ from .experiment_market import BEGIN, market
 from src.evidence import catalog, v2_catalog
 from src.experiments.v2_runner import execute, installed_versions
 from src.experiments.v2_template import DEFAULTS
-from src.nautilus_daily.contract import digest
+from src.nautilus_daily.contract import Record, digest
 from src.nautilus_daily.okx import HOUR
+
+Replay = Callable[..., Record]
 
 
 @pytest.fixture
-def run(tmp_path, request):
+def run(tmp_path: Path, request: pytest.FixtureRequest) -> Replay:
     return _trial(tmp_path, getattr(request, "param", None))
 
 
@@ -46,7 +50,7 @@ def _trial(tmp_path, adjust=None):
     return replay
 
 
-def test_two_arms_fill_only_after_first_complete_minute_and_balance(run, tmp_path):
+def test_two_arms_fill_only_after_first_complete_minute_and_balance(run: Replay, tmp_path: Path) -> None:
     for arm, completion, fee, funding, wealth in (
         ("A", 16, "0.22316", "-0.16", "50005.61684"),
         ("B", 30, "1.212", "-0.30", "49968.488"),
@@ -82,7 +86,7 @@ def _other_hour(streams):
 
 
 @pytest.mark.parametrize("run", [_other_hour], indirect=True)
-def test_missing_book_identifies_first_affected_signal_but_does_not_block_filtered_path(run):
+def test_missing_book_identifies_first_affected_signal_but_does_not_block_filtered_path(run: Replay) -> None:
     with pytest.raises(ValueError, match="BTC-USDT-SWAP.OKX:long:1767330000000"):
         run("A")
     assert not any(e["kind"] == "submit" for e in run("A", volume="21")["events"])
@@ -97,7 +101,7 @@ def _cut(streams):
 
 
 @pytest.mark.parametrize("run", [_cut], indirect=True)
-def test_truncated_development_preserves_open_risk_and_minute_wealth(run, tmp_path):
+def test_truncated_development_preserves_open_risk_and_minute_wealth(run: Replay, tmp_path: Path) -> None:
     path = run("A")
     (tmp_path / "full").mkdir()
     full = _trial(tmp_path / "full")("A")
@@ -114,7 +118,7 @@ def _low_during_guard_latency(streams):
 
 
 @pytest.mark.parametrize("run", [_low_during_guard_latency], indirect=True)
-def test_stop_cannot_use_intrabar_low_before_its_arrival(run):
+def test_stop_cannot_use_intrabar_low_before_its_arrival(run: Replay) -> None:
     path = run("B")
     assert path["closing"]["position"] == "30"
 
@@ -124,7 +128,7 @@ def _low_after_guard_latency(streams):
 
 
 @pytest.mark.parametrize("run", [_low_after_guard_latency], indirect=True)
-def test_stop_executes_on_first_complete_eligible_minute(run):
+def test_stop_executes_on_first_complete_eligible_minute(run: Replay) -> None:
     path = run("B")
     assert path["closing"]["position"] == "0"
     exit_fill = next(e for e in path["events"] if e["kind"] == "fill" and e["leg"] == "exit")
@@ -142,7 +146,7 @@ def _late_funding(streams):
 
 
 @pytest.mark.parametrize("run", [_late_funding], indirect=True)
-def test_same_timestamp_settlement_cannot_filter_before_rate_publication(run):
+def test_same_timestamp_settlement_cannot_filter_before_rate_publication(run: Replay) -> None:
     events = run("B")["events"]
     (signal,) = [e for e in events if e["kind"] == "signal"]
     assert signal["time"] == BEGIN + 8 * HOUR
@@ -159,14 +163,14 @@ def _mirror(streams):
 
 
 @pytest.mark.parametrize("run", [_mirror], indirect=True)
-def test_short_receives_funding_for_actual_net_quantity(run):
+def test_short_receives_funding_for_actual_net_quantity(run: Replay) -> None:
     path = run("B")
     funding = [e for e in path["events"] if e["kind"] == "funding" and e["amount"] != "0"]
     assert [(e["position"], e["mark"], e["amount"]) for e in funding] == [("-30", "100", "0.3")]
     assert path["closing"]["difference"] == "0"
 
 
-def test_ioc_consumes_only_one_close_and_never_retries_after_partial_or_zero_fill(run):
+def test_ioc_consumes_only_one_close_and_never_retries_after_partial_or_zero_fill(run: Replay) -> None:
     for participation, expected in (("0.02", "18"), ("0.0001", "30")):
         events = run("B", participation=participation)["events"]
         (canceled,) = [e for e in events if e["kind"] == "cancel" and e["leg"] == "entry"]
@@ -175,7 +179,7 @@ def test_ioc_consumes_only_one_close_and_never_retries_after_partial_or_zero_fil
         assert len([e for e in events if e["kind"] == "submit" and e["leg"] == "entry"]) == 1
 
 
-def test_step_downgrades_but_insufficient_margin_never_resizes(run):
+def test_step_downgrades_but_insufficient_margin_never_resizes(run: Replay) -> None:
     (plan,) = [e for e in run("A", budget="1500")["events"] if e["kind"] == "plan"]
     assert (plan["tiers"], plan["reason"], plan["unused"]) == (2, "contract_limits", "107")
     events = run("A", capital="100")["events"]
@@ -190,13 +194,13 @@ def _several_books(streams):
 
 
 @pytest.mark.parametrize("run", [_several_books], indirect=True)
-def test_first_available_bbo_wins_over_earlier_observation_published_later(run):
+def test_first_available_bbo_wins_over_earlier_observation_published_later(run: Replay) -> None:
     events = run("B")["events"]
     (quote,) = [e for e in events if e["kind"] == "quote"]
     assert (quote["time"], quote["ask"]) == (BEGIN + 5 * HOUR + 250, "102")
 
 
-def test_changed_strategy_code_blocks_before_a_ledger_is_created(tmp_path):
+def test_changed_strategy_code_blocks_before_a_ledger_is_created(tmp_path: Path) -> None:
     versions = installed_versions()
     versions["strategy"] = "0" * 64
     with pytest.raises(ValueError, match="版本已变更"):
@@ -209,7 +213,7 @@ def _all_levels(streams):
 
 
 @pytest.mark.parametrize("run", [_all_levels], indirect=True)
-def test_full_completion_still_compares_entry_fees_when_one_side_stops(run):
+def test_full_completion_still_compares_entry_fees_when_one_side_stops(run: Replay) -> None:
     from src.experiments.metrics import compare
 
     report = compare(run("A"), run("B"))
@@ -223,7 +227,7 @@ def _crossing_second_tier(streams):
 
 
 @pytest.mark.parametrize("run", [_crossing_second_tier], indirect=True)
-def test_post_only_tier_crossing_ask_is_submitted_but_rejected(run):
+def test_post_only_tier_crossing_ask_is_submitted_but_rejected(run: Replay) -> None:
     events = run("A")["events"]
     (rejected,) = [e for e in events if e["kind"] == "reject"]
     assert (rejected["tier"], rejected["quantity"]) == (2, "10")
@@ -244,7 +248,7 @@ def _second_signal(streams):
 
 
 @pytest.mark.parametrize("run", [_second_signal], indirect=True)
-def test_same_later_signal_keeps_one_side_busy_while_other_can_submit(run):
+def test_same_later_signal_keeps_one_side_busy_while_other_can_submit(run: Replay) -> None:
     from src.experiments.metrics import compare
 
     a, b = run("A"), run("B")
@@ -252,3 +256,21 @@ def test_same_later_signal_keeps_one_side_busy_while_other_can_submit(run):
     assert [e["signal_id"] for e in a["events"] if e["kind"] == "skip" and e["reason"] == "busy"] == [key]
     assert [e["signal_id"] for e in b["events"] if e["kind"] == "submit" and e["time"] >= BEGIN + 19 * HOUR] == [key]
     assert compare(a, b)["whole"]["A"]["skipped"] == 1
+
+
+@pytest.mark.parametrize("offset", [0, 61000])
+@pytest.mark.parametrize("arm", ["A", "B"])
+def test_book_at_confirmation_or_after_minute_retains_all_candles(tmp_path: Path, offset: int, arm: str) -> None:
+    at = BEGIN + 5 * HOUR + offset
+
+    def set_book(streams: dict) -> None:
+        streams["book"][1][0].update(time=at, available_at=at)
+
+    path = _trial(tmp_path, set_book)(arm)
+    assert len(path["minutes"]) == 1440
+    events = path["events"]
+    assert not any(e["kind"] == "reject" for e in events)
+    assert next(e["time"] for e in events if e["kind"] == "submit") == at
+    assert next(e["time"] for e in events if e["kind"] == "arrive") == at + 200
+    minute = 302 if arm == "B" and offset == 0 else 303
+    assert next(e["time"] for e in events if e["kind"] == "fill") == BEGIN + minute * 60000

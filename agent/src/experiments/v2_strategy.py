@@ -279,7 +279,19 @@ def replay(
         )
         engine.add_instrument(tape.item)
         engine.add_strategy(strategy)
-        _Playback(engine, tape, strategy, liquidity, False).section(end)
+        playback = _Playback(engine, tape, strategy, liquidity, False)
+        # P2 quotes can coincide with confirmation or arrive several bars later.
+        # Deliver every close through visibility before refreshing the post-only
+        # price check. The order still has its full submission delay to travel.
+        for signal, book in sorted((tape.arrivals or {}).items()):
+            if book.ts_init > end:
+                break
+            playback._minutes(book.ts_init)
+            if strategy.group == signal and strategy.active:
+                engine.add_data([book])
+                engine.run(streaming=True)
+                engine.clear_data()
+        playback._minutes(end)
         if strategy.gap:
             raise Invalid(f"缺少信号盘口 {strategy.gap}")
         return result(strategy), strategy.received, strategy.marks

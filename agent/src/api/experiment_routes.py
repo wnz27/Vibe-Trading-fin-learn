@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.evidence.index import Unavailable
+from src.experiments.planning import public_text
 from src.experiments.service import Experiment, create
 from src.nautilus_daily.contract import Invalid
 
@@ -80,6 +81,18 @@ def register_experiment_routes(app: FastAPI, require_auth: Any, require_write_au
         with _errors():
             return create(project_id, **body.model_dump(exclude_none=True))
 
+    @router.get("/sources/{revision_id}", dependencies=read)
+    def source(project_id: str, revision_id: str) -> dict:
+        with _errors():
+            projects = Experiment(project_id, "index").projects
+            note = projects.get_revision(revision_id)
+            if not note or note.project_id != project_id:
+                raise KeyError
+            public_text(note.subject + "\n" + note.content)
+            return dict(
+                revision_id=revision_id, identity_hash=note.identity_hash, subject=note.subject, content=note.content
+            )
+
     @router.get("/{experiment_id}", dependencies=read)
     def detail(project_id: str, experiment_id: str, revision: int | None = None, run_id: str | None = None) -> dict:
         with _errors():
@@ -108,12 +121,12 @@ def register_experiment_routes(app: FastAPI, require_auth: Any, require_write_au
     @router.post("/{experiment_id}/notes", dependencies=write)
     def notes(project_id: str, experiment_id: str, body: Note) -> dict:
         with _errors():
-            return Experiment(project_id, experiment_id).selected("notes", **body.model_dump())
+            return Experiment(project_id, experiment_id).apply_run_action("notes", **body.model_dump())
 
     @router.post("/{experiment_id}/{action}", dependencies=write)
     def run(project_id: str, experiment_id: str, action: Literal["restore", "reproduce"], body: Run) -> dict:
         with _errors():
-            return Experiment(project_id, experiment_id).selected(action, **body.model_dump())
+            return Experiment(project_id, experiment_id).apply_run_action(action, **body.model_dump())
 
     @router.get("/{experiment_id}/runs/{run_id}/bars", dependencies=read)
     def bars(project_id: str, experiment_id: str, run_id: str, instrument: str) -> dict:

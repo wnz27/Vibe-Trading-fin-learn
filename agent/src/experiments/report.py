@@ -71,9 +71,10 @@ def _timings(events: list[dict]) -> list[str]:
     return lines
 
 
-def render(state: dict, run: dict, archive: dict) -> str:
+def render(state: dict, run: dict, archive: dict) -> tuple[str, dict]:
     """Write facts from the verified paths before adding attributed explanations."""
     comparisons = archive["comparisons"]
+    citations: dict[str, dict] = {}
     plan = state["plan"]
     lines = [
         f"# {plan['question']}",
@@ -93,6 +94,7 @@ def render(state: dict, run: dict, archive: dict) -> str:
             lines.extend([f"缺口 · {key} · {value}" for key, value in run["progress"].items() if key.startswith(base)])
             continue
         result = comparisons[base]
+        citations[base] = {}
         lines.extend(
             [result["verdict"], *result["reasons"], f"配对 {len(result['included'])} · 排除 {len(result['excluded'])}"]
         )
@@ -103,6 +105,8 @@ def render(state: dict, run: dict, archive: dict) -> str:
                 if field in table["A"]:
                     values = " | ".join(_display(table[k][field]) for k in ("A", "B", "delta"))
                     lines.append(f"| {name} | {values} |")
+                    if section == "paired" and field in {"fee_per_10000", "completion"}:
+                        citations[base][field] = len("\n".join(lines).splitlines())
         lines.extend(_timings(archive["paths"][base + "-B"]["events"]))
         for row in result["excluded"]:
             lines.append(f"- 排除 {row['signal_id']} · {'、'.join(row['reasons'])}")
@@ -119,18 +123,19 @@ def render(state: dict, run: dict, archive: dict) -> str:
             f"原运行 {run['original_run_id']} · "
             + ("业务结果一致" if run["status"] == "complete" and run["difference"] is None else "复现未通过")
         )
-    return "\n".join(lines)
+    return "\n".join(lines), citations
 
 
 def publish(store: EvidenceStore, state: dict, run: dict, result: dict) -> str:
     """Idempotent across a crash between the note and the PostgreSQL publication."""
     plan, project = state["plan"], state["plan"]["project_id"]
+    body, metric_lines = render(state, run, result)
     note, _ = get_store().save_note(
         project_id=project,
         subject="P3 · " + run["run_id"],
         source="user",
         data_as_of=run["created_at"],
-        content=render(state, run, result),
+        content=body,
         run_id=run["run_id"],
         idea_id=state["idea_id"],
         verification_status="unverified",
@@ -163,6 +168,7 @@ def publish(store: EvidenceStore, state: dict, run: dict, result: dict) -> str:
         original_run_id=run.get("original_run_id"),
         report_revision=note.revision_id,
         report_hash=note.identity_hash,
+        metric_lines=metric_lines,
         inputs=inputs,
         citations=citations,
         source_reference=source.get("filed_reference", ""),

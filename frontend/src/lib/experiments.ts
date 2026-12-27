@@ -7,13 +7,13 @@ export type Summary = {
   experiment_id: string; revision: number; question: string; status: string; run_id?: string; original_run_id?: string;
 };
 export type Run = Pick<Summary, "experiment_id" | "revision" | "run_id">;
-type Citation = {
+export type Citation = {
   note_id: string; revision: number; text: string; available_at: string; line: number; filed_reference?: string;
   snapshot_id?: string; event_id?: string; instrument?: string; source: string; url?: string; after_cutoff?: boolean;
   identity_hash: string; run_id?: string; revision_id: string;
 };
 type Plan = {
-  question: string; source: Partial<Source>; hypothesis: string; criteria: string; template: string;
+  question: string; definition: string; source: Partial<Source>; hypothesis: string; criteria: string; template: string;
   parameters: Record<string, string | number>; defaults: Record<string, string | number>; rules: Record<string, string>;
   versions: object; evidence: { support: Citation[]; against: Citation[]; selected?: Citation[]; unknown: string[]; scope: string };
   markets: {
@@ -23,7 +23,7 @@ type Plan = {
   issues: string[]; changes: string[]; reason: string;
 };
 export type Experiment = Summary & {
-  fingerprint: string; idea_id: string; plan: Plan; progress: Record<string, string>;
+  fingerprint: string; idea_id: string; plan_revision: string; plan: Plan; progress: Record<string, string>;
   approval?: object; strategy?: { source: string; checksum: string; versions: object; parameters: Plan["parameters"] };
   report_revision?: string; report?: string; difference?: object | null; notes: object[];
   paths: Record<string, Path>; comparisons: Record<string, Comparison>;
@@ -31,7 +31,7 @@ export type Experiment = Summary & {
 
 export type EventRow = {
   sequence: number; time: number; kind: string; signal_id?: string; order_id?: string; leg?: string; tier?: number;
-  price?: string; quantity?: string; role?: string; before?: string; after?: string; reason?: string;
+  trade_id?: string; price?: string; quantity?: string; role?: string; before?: string; after?: string; reason?: string;
 };
 export type Path = Period & {
   arm: "A" | "B"; instrument: string; path_id: string; run_id: string; freeze_id: string;

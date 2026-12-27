@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -10,11 +11,12 @@ from fastapi.testclient import TestClient
 from src.api.project_routes import register_project_routes
 from src.projects.shared import get_store
 
+Project = tuple[TestClient, str, str]
 QUESTION = "同一组短线信号，三档挂单能否在不降低目标数量完成率的前提下减少每万元入场手续费？"
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
     monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path))
     app = FastAPI()
     register_project_routes(app, lambda: None, lambda: None)
@@ -22,7 +24,9 @@ def project(tmp_path, monkeypatch):
     return TestClient(app), pid, f"/api/projects/{pid}/experiments"
 
 
-def test_question_records_both_sides_but_missing_data_never_approves(project, monkeypatch):
+def test_question_records_both_sides_but_missing_data_never_approves(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
     client, pid, url = project
     projects = get_store()
@@ -43,7 +47,7 @@ def test_question_records_both_sides_but_missing_data_never_approves(project, mo
     assert client.get(f"{url}/{draft['experiment_id']}").json() == draft
 
 
-def test_only_owner_can_revise_and_discard_current_plan(project, monkeypatch):
+def test_only_owner_can_revise_and_discard_current_plan(project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
     client, pid, url = project
     draft = client.post(url, json={"question": "用现货脚本择时"}).json()
@@ -69,7 +73,9 @@ def test_only_owner_can_revise_and_discard_current_plan(project, monkeypatch):
     assert len(client.get(url).json()["experiments"]) == 2
 
 
-def test_source_keeps_exact_eth_revision_and_blocks_incomplete_pair(project, monkeypatch):
+def test_source_keeps_exact_eth_revision_and_blocks_incomplete_pair(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from .experiment_market import BEGIN, END, market, publish
     from src.config.evidence import evidence_settings
     from src.config.evidence import v2_paths
@@ -145,7 +151,7 @@ def test_source_keeps_exact_eth_revision_and_blocks_incomplete_pair(project, mon
     assert get_store().filed_revision(note.filed_reference)[0].content == "Same signal"
 
 
-def test_frozen_run_archives_repeats_and_reproduces_from_original(project):
+def test_frozen_run_archives_repeats_and_reproduces_from_original(project: Project) -> None:
     from .experiment_market import BEGIN, END, publish
     from src.config.evidence import evidence_settings, v2_paths
     from src.evidence.store import EvidenceStore
@@ -155,6 +161,10 @@ def test_frozen_run_archives_repeats_and_reproduces_from_original(project):
     client, pid, url = project
     store = EvidenceStore(*evidence_settings())
     ids = [publish(store, pid, base) for base in ("BTC", "ETH")]
+    unsupported = client.post(
+        url, json=dict(question="SOL 永续三档挂单和五档挂单的手续费差多少？", snapshots=ids)
+    ).json()
+    assert unsupported["plan"]["issues"] and unsupported["status"] == "draft"
     draft = client.post(url, json=dict(question=QUESTION, snapshots=ids)).json()
     assert draft["plan"]["issues"] == []
     base = f"{url}/{draft['experiment_id']}"
@@ -216,7 +226,7 @@ def test_frozen_run_archives_repeats_and_reproduces_from_original(project):
     assert client.post(base + "/restore", json=selected).json()["report"] == report.content
 
 
-def test_arbitrary_instructions_private_material_or_writes_from_read_only_auth_are_refused(project):
+def test_arbitrary_instructions_private_material_or_writes_from_read_only_auth_are_refused(project: Project) -> None:
     from fastapi import HTTPException
 
     client, _, url = project
@@ -231,3 +241,20 @@ def test_arbitrary_instructions_private_material_or_writes_from_read_only_auth_a
     app = FastAPI()
     register_project_routes(app, lambda: None, deny)
     assert TestClient(app).post(url, json=dict(question=QUESTION)).status_code == 403
+
+
+def test_sources_open_the_original_revision_only_in_its_project(project: Project) -> None:
+    client, pid, url = project
+    projects = get_store()
+    old, _ = projects.save_note(
+        project_id=pid, subject="Research", source="user", content="挂单手续费较低。", data_as_of="2026-01-02"
+    )
+    projects.save_note(
+        project_id=pid, note_id=old.note_id, source="user", content="部分成交。", data_as_of="2026-01-03"
+    )
+    path = f"{url}/sources/{old.revision_id}"
+    assert client.get(path).json() == dict(
+        revision_id=old.revision_id, subject="Research", content=old.content, identity_hash=old.identity_hash
+    )
+    other = projects.create_project("Not authorized").project_id
+    assert client.get(path.replace(pid, other)).status_code == 404
