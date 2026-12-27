@@ -1081,6 +1081,7 @@
       "confirmGaps": "Günlük veri eksikliği kaydını onayla",
       "gapsEnabled": "Günlük veri eksikliği kaydı etkinleştirildi",
       "series": "Araştırma serisi",
+      "rules": "Yerel kuralları kullan (model çağrısı yok)",
       "explain": "Modelin anonim verileri yorumlamasına izin ver (ücretli olabilir)",
       "saved": "Bağlantı kaydedildi",
       "strategy": "Sabit strateji",

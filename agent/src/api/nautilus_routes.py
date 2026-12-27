@@ -18,6 +18,7 @@ class Selection(BaseModel):
     project_id: str
     series: str
     explain: bool = False
+    local_rules: bool = False
     wait_for_source: bool = False
 
 
@@ -48,6 +49,7 @@ def register(app: FastAPI, auth: Callable[..., Any]) -> None:
                 selection.project_id,
                 selection.series,
                 explain=selection.explain,
+                local_rules=selection.local_rules,
                 wait_for_source=selection.wait_for_source,
             )
         except Invalid as exc:

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { request, type NautilusOutcome } from "@/lib/api";
 
 type Refresh = { refresh: () => Promise<void> };
-type ReviewMode = "facts" | "explain" | "wait";
+type ReviewMode = "facts" | "explain" | "wait" | "rules";
 type Plan = {
   project_id: string;
   binding:
@@ -12,6 +12,7 @@ type Plan = {
   next_run: string | null;
   research_date: string | null;
   model: string;
+  local_rules?: boolean;
 };
 const button = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50";
 const input = "rounded-md border bg-background px-2.5 py-1.5 text-sm";
@@ -33,7 +34,7 @@ function BindingPreview({ plan }: { plan: Plan }) {
       )}
       <p>{plan.next_run ? t("scheduled.nautilus.next", { day: plan.research_date, at: plan.next_run })
         : t(plan.binding.mode === "diagnostic" ? "scheduled.nautilus.diagnostic" : "automation.paused")}</p>
-      {!plan.binding.pending && <p>{plan.model || t("scheduled.nautilus.facts")}</p>}
+      {!plan.binding.pending && <p>{plan.local_rules ? t("scheduled.nautilus.rules") : plan.model || t("scheduled.nautilus.facts")}</p>}
     </div>
   );
 }
@@ -50,6 +51,11 @@ function ReviewOptions({ mode, busy, onChange }: {
         <input type="checkbox" checked={mode === "wait"} disabled={busy}
           onChange={e => onChange(e.target.checked ? "wait" : "facts")} />
         {t("scheduled.nautilus.waitForSource")}
+      </label>
+      <label className="flex items-center gap-1">
+        <input type="checkbox" checked={mode === "rules"} disabled={busy || mode === "wait"}
+          onChange={e => onChange(e.target.checked ? "rules" : "facts")} />
+        {t("scheduled.nautilus.rules")}
       </label>
       <label className="flex items-center gap-1">
         <input type="checkbox" checked={mode === "explain"} disabled={busy || mode === "wait"}
@@ -80,6 +86,7 @@ export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: str
         setPlan(await request<Plan>("/scheduled-runs/nautilus/preview", {
           method: "POST", body: JSON.stringify({
             series, project_id: projectId, explain: mode === "explain",
+            local_rules: mode === "rules" ? true : undefined,
             wait_for_source: mode === "wait" ? true : undefined,
           }),
         }));

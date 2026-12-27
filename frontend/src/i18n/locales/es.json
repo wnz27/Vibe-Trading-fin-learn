@@ -1121,6 +1121,7 @@
       "confirmGaps": "Confirmar el registro diario de datos faltantes",
       "gapsEnabled": "Registro diario de datos faltantes activado",
       "series": "Serie de investigación",
+      "rules": "Usar reglas locales (sin llamar a modelos)",
       "explain": "Permitir que el modelo interprete cifras anonimizadas (puede tener coste)",
       "saved": "Vínculo guardado",
       "strategy": "Estrategia fijada",

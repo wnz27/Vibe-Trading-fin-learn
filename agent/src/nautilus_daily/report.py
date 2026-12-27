@@ -28,6 +28,7 @@ class ReviewEntry(TypedDict):
     error: str
     reason: str
     outcome: str
+    local_rules: NotRequired[bool]
     project_revision: NotRequired[str]
 
 
@@ -124,6 +125,12 @@ def _options(data: Record) -> dict[str, tuple[str, str]]:
     return result
 
 
+def local_choices(data: Record) -> list[str]:
+    """Prefer actual valuation and cash movements over generic execution context."""
+    options = _options(data)
+    return [key for key in ("floating", "funding", "fees", "transfers", "execution") if key in options][:3]
+
+
 def _facts(data: Record) -> Record:
     fields = ("fills", "submitted", "gross", "maker", "taker", "funding", "topup", "withdrawn", "wealth_delta")
     facts = {key: data[key] for key in fields}
@@ -166,6 +173,8 @@ def _checked_choices(raw: str, options: dict[str, tuple[str, str]]) -> tuple[lis
 def _activity_lines(data: Record, entry: ReviewEntry) -> list[str]:
     day = entry["research_date"]
     lines = [f'分钟点 {data["minute_count"]}，对账差额 {data["difference"]} USDT。']
+    if entry.get("local_rules"):
+        lines.append("本地规则解释，未调用模型。")
     if entry["error"]:
         lines.append(f'仅事实版 · {entry["error"]}，解释缺失。')
     lines += [

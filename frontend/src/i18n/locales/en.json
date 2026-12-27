@@ -1121,6 +1121,7 @@
       "confirmGaps": "Confirm daily gap tracking",
       "gapsEnabled": "Daily gap tracking enabled",
       "series": "Research series",
+      "rules": "Use local rules (no model calls)",
       "explain": "Allow model interpretation of sanitized figures (may incur fees)",
       "saved": "Binding saved",
       "strategy": "Frozen strategy",

@@ -789,3 +789,35 @@ def test_initial_storage_failure_keeps_input_receipt_without_calling_model(proje
     receipt = replay_day(job.id, FIRST)
     assert receipt["outcome"] == "failed" and receipt["input_revision"] == 1
     assert len(receipt["fingerprint"]) == 64
+
+
+def test_local_rules_file_only_grounded_choices_without_model(project, replay, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.api.security import require_settings_write_auth
+    from src.api.nautilus_routes import register
+    from src.nautilus_daily import report
+
+    store, pid = project
+    monkeypatch.setattr(report, "authorized_model", lambda: pytest.fail("no model authorization"))
+    app = FastAPI()
+    app.dependency_overrides[require_settings_write_auth] = lambda: None
+    register(app, lambda: None)
+    client = TestClient(app)
+    selection = dict(project_id=pid, series=SERIES, local_rules=True)
+    path = "/scheduled-runs/nautilus"
+    for flag in ("explain", "wait_for_source"):
+        assert client.post(path + "/preview", json={**selection, flag: True}).status_code == 422
+    response = client.post(path + "/preview", json=selection)
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["local_rules"] is True and plan["model"] == ""
+    job = client.post(path + "/confirm", json=plan).json()
+    root, run = replay
+    publish(root, SERIES, FIRST, run=run)
+    result = client.post(f"/scheduled-runs/{job['id']}/nautilus", json={"research_date": str(FIRST)}).json()
+    assert result["outcome"] == "review"
+    note, _ = store.filed_revision(result["project_revision"])
+    assert note.verification_status == "unverified"
+    assert "本地规则解释，未调用模型" in note.content
+    assert "值得复查的变化" in note.content and "待验证问题" in note.content

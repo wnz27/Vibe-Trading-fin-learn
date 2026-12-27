@@ -124,6 +124,7 @@ def preview(
     series: str,
     *,
     explain: bool,
+    local_rules: bool = False,
     wait_for_source: bool = False,
     now: datetime | None = None,
 ) -> Record:
@@ -131,6 +132,7 @@ def preview(
     _active(project_id)
     root = _root()
     require(not (wait_for_source and explain), "等待接入时只记录缺口，不能授权模型")
+    require(not local_rules or not (explain or wait_for_source), "本地规则须单独选择")
     binding = _selection(root, series, wait_for_source)
     now = now or datetime.now(timezone.utc)
     due = None
@@ -145,6 +147,7 @@ def preview(
         binding=binding,
         root_id=digest({"root": str(root)}),
         model=report.authorized_model()[0] if explain else "",
+        local_rules=local_rules,
         next_run=due.isoformat() if due else None,
         research_date=(due.date() - DAY).isoformat() if due else None,
     )
@@ -163,7 +166,7 @@ def _confirm_source(current: ScheduledResearchJob, job: ScheduledResearchJob) ->
         and not current.delivery_channel,
         "待接入任务不可用或已变化，请核对任务",
     )
-    current.config.update(binding=binding, model=job.config["model"])
+    current.config.update(binding=binding, model=job.config["model"], local_rules=job.config["local_rules"])
     current.prompt = job.prompt
     require(default_store().update_current(current), "任务已变化，请重新预览")
     return current
@@ -193,7 +196,10 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
     with locked(_directory(job).parent / f"{pid}.lock"):
         current = default_store().get(job.id)
         pending = plan["binding"].get("pending", False)
-        expected = preview(pid, series, explain=bool(plan["model"]), wait_for_source=pending, now=now)
+        expected = preview(
+            pid, series, explain=bool(plan["model"]), local_rules=plan.get("local_rules") is True,
+            wait_for_source=pending, now=now,
+        )
         require(digest(plan) == digest(expected), "预览已变化，请重新确认")
         if current and current.config.get("binding", {}).get("pending") and not pending:
             return _confirm_source(current, job)
@@ -487,7 +493,10 @@ def _finish_review(
     )
     if summary:
         require(fingerprint(summary) == entry["fingerprint"], "归档证据指纹不符")
-    if fresh and not entry["error"]:
+    if fresh and not entry["error"] and job.config.get("local_rules"):
+        assert summary is not None
+        entry.update(choices=report.local_choices(summary), local_rules=True, outcome="review")
+    elif fresh and not entry["error"]:
         # Persist the request boundary. A crash must not repeat a paid call.
         entry["error"] = "模型请求结果未知，请核对原请求"
         write_atomic(path, json.dumps(state))

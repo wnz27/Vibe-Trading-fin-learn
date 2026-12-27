@@ -100,3 +100,20 @@ it("shows a paused formal receiver without labeling it as a diagnostic", async (
   expect(await screen.findByText("Paused")).toBeVisible();
   expect(screen.queryByText(/Historical diagnostics only/)).not.toBeInTheDocument();
 });
+
+it("chooses local rules without authorizing a model", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    ...pendingPlan, local_rules: true, binding: { mode: "simulation", path_id: "okx-default" },
+  });
+  render(<NautilusSetup projectId="project" refresh={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "btc-okx" } });
+  const explain = screen.getByLabelText(/Allow model interpretation/);
+  fireEvent.click(explain);
+  fireEvent.click(screen.getByLabelText(/Use local rules/));
+  expect(explain).not.toBeChecked();
+  fireEvent.click(screen.getByText("Preview binding"));
+  expect(await screen.findByText(/okx-default/)).toBeVisible();
+  expect(JSON.parse(String(vi.mocked(request).mock.calls.at(-1)?.[1]?.body))).toEqual({
+    project_id: "project", series: "btc-okx", explain: false, local_rules: true,
+  });
+});
