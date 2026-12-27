@@ -190,3 +190,16 @@ def test_daily_pin_requires_saved_credentials_instead_of_an_ambient_key(model, m
     assert saved_pin() == ""
     path.write_text(path.read_text() + "OPENAI_API_KEY=offline-test\n")
     assert saved_pin() == model[1]
+
+
+def test_zero_fills_review_checks_actual_exposure_instead_of_nonexistent_trades(model):
+    from src.nautilus_daily.report import _activity_lines
+
+    facts, _ = model
+    facts.update(fills=0, submitted=0, signals=0, closed=0, win_rate=None, difference="0", minute_count=1440)
+    for key in ("opening", "closing"):
+        facts[key].update(account="100", reserve="0", withdrawn="0", wealth="100")
+    entry = dict(research_date="2026-12-26", choices=["execution"], error="")
+    text = "\n".join(_activity_lines(facts, entry))
+    assert "核实每笔成交" not in text
+    assert "跨日持仓" in text and "资金费" in text

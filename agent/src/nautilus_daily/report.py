@@ -109,16 +109,17 @@ def _options(data: Record) -> dict[str, tuple[str, str]]:
         floating = Decimal(data["closing"]["floating"]) - Decimal(
             data["opening"]["floating"]
         )
-    result = {
-        "execution": (
-            (
-                "成交为零（`fills`），持仓估值和资金费仍会影响总财富。"
-                if not data["fills"]
-                else f'提交 {data["submitted"]} 笔（`submitted`），逐笔成交 {data["fills"]} 次（`fills`）。一次提交可分多笔成交。'
-            ),
+    if data["fills"]:
+        execution = (
+            f'提交 {data["submitted"]} 笔（`submitted`），逐笔成交 {data["fills"]} 次（`fills`）。一次提交可分多笔成交。',
             "用事件序号核实每笔成交与当时盘口，未核实时不推断真实成交。",
         )
-    }
+    else:
+        execution = (
+            "成交为零（`fills`），无法仅凭成交次数判断当日盈亏。",
+            "核对是否有跨日持仓，并检查浮盈变化和实际入账的资金费。",
+        )
+    result = {"execution": execution}
     if floating:
         result["floating"] = (
             f"浮盈变化为 {number(floating)} USDT（`closing.floating − opening.floating`）。期初浮盈已计入期初财富，不能重复计入今日收益。",
