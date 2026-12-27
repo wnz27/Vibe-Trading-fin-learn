@@ -131,3 +131,24 @@ it("limits a saved model to new research days", async () => {
     project_id: "project", series: "btc-okx", explain: false, daily_model: true,
   });
 });
+
+it("runs the latest closed day without choosing a date or resuming the schedule", async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(request).mockResolvedValueOnce({
+    outcome: "review", research_date: "2026-12-26", filed_project_id: "p1", project_revision: "note_r1@abc",
+  });
+  render(<NautilusRecovery id="okx" refresh={refresh} canRun />);
+  fireEvent.click(screen.getByRole("button", { name: "Run latest day" }));
+  expect(screen.getByRole("button", { name: /Running/ })).toBeDisabled();
+  expect(await screen.findByRole("link", { name: /2026-12-26/ })).toHaveAttribute("href", "/projects/p1?note=note_r1%40abc");
+  expect(request).toHaveBeenLastCalledWith("/scheduled-runs/okx/nautilus/run", { method: "POST" }, expect.any(Number));
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("keeps the manual run separate from the date picker and backfill actions", async () => {
+  vi.mocked(request).mockResolvedValueOnce([]);
+  render(<NautilusRecovery id="okx" refresh={vi.fn()} canRun />);
+  fireEvent.click(screen.getByText("Find missed days"));
+  expect(screen.getByRole("button", { name: "Run latest day" })).toBeDisabled();
+  expect(await screen.findByText("No missed days")).toBeVisible();
+});

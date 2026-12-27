@@ -1132,6 +1132,8 @@
       "confirm": "Confirmar vínculo",
       "preview": "Vista previa del vínculo",
       "day": "Día de estudio UTC",
+      "run": "Ejecutar último día",
+      "running": "En curso…",
       "backfill": "Completar",
       "supplement": "Añadir interpretación",
       "missing": "Buscar días pendientes",

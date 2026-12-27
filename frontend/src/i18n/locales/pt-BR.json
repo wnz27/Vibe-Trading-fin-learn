@@ -1132,6 +1132,8 @@
       "confirm": "Confirmar vínculo",
       "preview": "Visualizar vínculo",
       "day": "Data da pesquisa UTC",
+      "run": "Executar último dia",
+      "running": "Executando…",
       "backfill": "Preencher",
       "supplement": "Adicionar interpretação",
       "missing": "Buscar datas pendentes",

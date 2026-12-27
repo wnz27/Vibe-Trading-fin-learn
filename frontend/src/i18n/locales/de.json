@@ -1132,6 +1132,8 @@
       "confirm": "Verknüpfung bestätigen",
       "preview": "Vorschau der Verknüpfung",
       "day": "Studientag (UTC)",
+      "run": "Letzten Tag ausführen",
+      "running": "Läuft…",
       "backfill": "Nachholen",
       "supplement": "Interpretation ergänzen",
       "missing": "Fehlende Tage suchen",

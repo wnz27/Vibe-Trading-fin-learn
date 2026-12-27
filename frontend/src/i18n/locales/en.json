@@ -1132,6 +1132,8 @@
       "confirm": "Confirm binding",
       "preview": "Preview binding",
       "day": "UTC research day",
+      "run": "Run latest day",
+      "running": "Running…",
       "backfill": "Backfill",
       "supplement": "Add interpretation",
       "missing": "Find missed days",

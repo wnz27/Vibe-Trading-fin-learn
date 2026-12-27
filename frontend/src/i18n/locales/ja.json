@@ -1126,6 +1126,8 @@
       "confirm": "連携を確定",
       "preview": "連携を確認",
       "day": "UTC 研究日",
+      "run": "直近の日次レビューを実行",
+      "running": "実行中…",
       "backfill": "補完",
       "supplement": "解釈を追加",
       "missing": "未実行日を検索",

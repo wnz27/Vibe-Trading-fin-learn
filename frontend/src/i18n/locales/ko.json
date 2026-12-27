@@ -1126,6 +1126,8 @@
       "confirm": "연결 확인",
       "preview": "연결 미리 보기",
       "day": "UTC 연구일",
+      "run": "최근 일자 실행",
+      "running": "실행 중…",
       "backfill": "보완",
       "supplement": "해석 추가",
       "missing": "누락된 날짜 찾기",

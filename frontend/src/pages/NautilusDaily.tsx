@@ -141,45 +141,86 @@ function recoveryActions(canExplain: boolean) {
   return canExplain ? ["backfill", "supplement", "missing"] as const : ["backfill", "missing"] as const;
 }
 
-export function NautilusRecovery({ id, refresh, canExplain = false }: Refresh & { id: string; canExplain?: boolean }) {
+type RunResult = {
+  outcome: NautilusOutcome;
+  research_date: string;
+  filed_project_id?: string;
+  project_revision?: string;
+  error?: string;
+};
+
+type RecoveryAction = "missing" | "backfill" | "supplement" | "run";
+
+function RecoveryResult({ result }: { result: RunResult | string | undefined }) {
+  const { t } = useTranslation();
+  if (!result) return null;
+  if (typeof result === "string") return <span role="alert">{result}</span>;
+  return (
+    <span role="status">
+      {[t(`scheduled.nautilus.${result.outcome}`), result.error].filter(Boolean).join(" · ")}{" "}
+      {result.filed_project_id && result.project_revision && (
+        <a className="text-primary underline" href={`/projects/${encodeURIComponent(result.filed_project_id)}?note=${encodeURIComponent(result.project_revision)}`}>
+          {result.research_date} UTC ↗
+        </a>
+      )}
+    </span>
+  );
+}
+
+function submitReview(path: string, action: Exclude<RecoveryAction, "missing">, day: string) {
+  if (action === "run") return request<RunResult>(path + "/run", { method: "POST" }, 16 * 60_000);
+  return request<RunResult>(path, {
+    method: "POST", body: JSON.stringify({ research_date: day, supplement: action === "supplement" }),
+  });
+}
+
+function MissedDays({ days, busy, select }: { days?: string[]; busy: boolean; select: (day: string) => void }) {
+  const { t } = useTranslation();
+  if (days?.length === 0) return t("scheduled.nautilus.none");
+  return days?.map(day => (
+    <button key={day} className="text-primary underline" disabled={busy} onClick={() => select(day)}>{day}</button>
+  ));
+}
+
+export function NautilusRecovery({ id, refresh, canExplain = false, canRun = false }: Refresh & {
+  id: string; canExplain?: boolean; canRun?: boolean;
+}) {
   const { t } = useTranslation();
   const [day, setDay] = useState("");
   const [missing, setMissing] = useState<string[]>();
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<RunResult | string>();
+  const [pending, setPending] = useState<RecoveryAction>();
+  const busy = pending !== undefined;
   const path = "/scheduled-runs/" + encodeURIComponent(id) + "/nautilus";
-  async function run(action: "missing" | "backfill" | "supplement") {
-    setBusy(true);
-    setMessage("");
+  async function run(action: RecoveryAction) {
+    setPending(action);
+    setResult(undefined);
     try {
       if (action === "missing") {
         setMissing(await request<string[]>(path));
       } else {
-        const result = await request<{ outcome: NautilusOutcome; error?: string }>(path, {
-          method: "POST", body: JSON.stringify({ research_date: day, supplement: action === "supplement" }),
-        });
-        setMessage([t(`scheduled.nautilus.${result.outcome}`), result.error].filter(Boolean).join(" · "));
+        setResult(await submitReview(path, action, day));
         setMissing(undefined);
         await refresh();
       }
     } catch (error) {
-      setMessage(String(error));
+      setResult(String(error));
     } finally {
-      setBusy(false);
+      setPending(undefined);
     }
   }
   return (
     <div className="flex flex-wrap items-center gap-2 py-1 text-xs">
+      {canRun && <button type="button" disabled={busy} className="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+        onClick={() => void run("run")}>{t(pending === "run" ? "scheduled.nautilus.running" : "scheduled.nautilus.run")}</button>}
       <input type="date" className={input} aria-label={t("scheduled.nautilus.day")} value={day}
-        disabled={busy} onChange={e => { setDay(e.target.value); setMessage(""); }} />
+        disabled={busy} onChange={e => { setDay(e.target.value); setResult(undefined); }} />
       {recoveryActions(canExplain).map(action => (
         <button key={action} className={button} type="button" disabled={busy || (!day && action !== "missing")}
           onClick={() => void run(action)}>{t(`scheduled.nautilus.${action}`)}</button>
       ))}
-      {missing?.map(d => <button key={d} className="text-primary underline" disabled={busy}
-        onClick={() => setDay(d)}>{d}</button>)}
-      {missing?.length === 0 && t("scheduled.nautilus.none")}
-      {message && <span role="status">{message}</span>}
+      <MissedDays days={missing} busy={busy} select={setDay} />
+      <RecoveryResult result={result} />
     </div>
   );
 }

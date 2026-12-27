@@ -1458,6 +1458,7 @@ export type NautilusOutcome = "review" | "gap" | "facts" | "waiting" | "failed";
 
 export interface ScheduledRun {
   nautilus?: boolean;
+  nautilus_can_run?: boolean;
   premarket?: boolean;
   revision: string;
   paused?: boolean;

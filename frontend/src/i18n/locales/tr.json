@@ -1092,6 +1092,8 @@
       "confirm": "Bağlantıyı onayla",
       "preview": "Bağlantıyı önizle",
       "day": "Araştırma günü UTC",
+      "run": "Son günü çalıştır",
+      "running": "Çalışıyor…",
       "backfill": "Tamamla",
       "supplement": "Yorum ekle",
       "missing": "Eksik günleri bul",
