@@ -97,11 +97,9 @@ class Experiment:
         require(
             publication["kind"] == "experiment"
             and links["version"] == 1
-            and links["run_id"] == run["run_id"]
-            and links["status"] == run["status"]
+            and all(links[k] == run[k] for k in ("run_id", "status"))
             and links["experiment_id"] == self.key
-            and links["fingerprint"] == state["fingerprint"]
-            and links["freeze_id"] == state["freeze_id"],
+            and all(links[k] == state[k] for k in ("fingerprint", "freeze_id")),
             "实验回执不匹配",
         )
         note = self.projects.get_revision(links["report_revision"])
@@ -361,15 +359,19 @@ class Experiment:
             if action == "notes":
                 return self._note(state, run, detail, note)
             require(action == "reproduce" and run["status"] == "complete" and "receipt" in run, "仅完整归档可以复现")
-            execution.validate(self.store, self.project, state["plan"])
-            execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False)
-            for market in state["plan"]["markets"]:
-                for arm, key in _arms(market):
-                    try:
-                        execution.path_result(self.root / run_id / key, state, market, arm, seal=run["seals"][key])
-                    except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
-                        raise Invalid(f"{key} · {run_id} 原始账本或结束凭据损坏") from None
-            return self._execute(state, detail)
+            return self._reproduce(state, run, detail)
+
+    def _reproduce(self, state: dict, run: dict, detail: dict) -> dict:
+        run_id = run["run_id"]
+        execution.validate(self.store, self.project, state["plan"])
+        execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False)
+        for market in state["plan"]["markets"]:
+            for arm, key in _arms(market):
+                try:
+                    execution.path_result(self.root / run_id / key, state, market, arm, seal=run["seals"][key])
+                except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
+                    raise Invalid(f"{key} · {run_id} 原始账本或结束凭据损坏") from None
+        return self._execute(state, detail)
 
     def _note(self, state: dict, run: dict, detail: dict, note: dict) -> dict:
         run_id = run["run_id"]

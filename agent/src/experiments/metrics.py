@@ -33,7 +33,7 @@ def _orders(orders: list[Order]) -> dict:
         pending=len(pending),
         pending_quantity=number(sum((o.remaining for o in pending), Decimal(0))),
         full=sum(o.status == "full" for o in orders),
-        partial=sum(bool(o.fills) and o.remaining > 0 for o in orders),
+        partial=sum(bool(o.fills) and bool(o.remaining) for o in orders),
         unfilled=len(orders) - filled,
         unfilled_quantity=number(planned - quantity),
         filled_orders=filled,
@@ -72,7 +72,7 @@ def _summary(ledger: Ledger, included: list[str] | None) -> dict:
         row.update(
             candidates=len(ledger.signals),
             skipped=len(ledger.skipped),
-            downgraded=sum(ledger.path["arm"] == "A" and 0 < len(orders) < 3 for orders in ledger.entries.values()),
+            downgraded=sum(ledger.path["arm"] == "A" and len(orders) in (1, 2) for orders in ledger.entries.values()),
             opening=ledger.path["capital"],
             closing=closing["wealth"],
             gross=closing["gross"],
@@ -114,18 +114,20 @@ def _verdict(a: dict, b: dict) -> tuple[str, list[str]]:
 
 def _first(a: list[dict], b: list[dict]) -> dict:
     for x, y in zip_longest(a, b):
-        if (
-            not x
-            or not y
-            or {k: v for k, v in x.items() if k != "sequence"} != {k: v for k, v in y.items() if k != "sequence"}
-        ):
-            arm, event = ("A", x) if not y or x and x["time"] <= y["time"] else ("B", y)
-            return dict(
-                first_time=event["time"],
-                first_sequence=event["sequence"],
-                first_arm=arm,
-            )
+        if x and y and dict(x, sequence=y["sequence"]) == y:
+            continue
+        arm, event = ("A", x) if not y or x and x["time"] <= y["time"] else ("B", y)
+        return dict(first_time=event["time"], first_sequence=event["sequence"], first_arm=arm)
     return {}
+
+
+def _order_anomalies(order: Order, passive: bool):
+    if passive:
+        for fill in order.fills:
+            if fill["role"] == "taker":
+                yield fill, "挂单意外吃单"
+    if order.terminal and (order.status == "reject" or order.fills):
+        yield order.terminal, "拒单" if order.status == "reject" else "部分成交后撤余"
 
 
 def _anomalies(a: Ledger, b: Ledger) -> list[dict]:
@@ -149,15 +151,8 @@ def _anomalies(a: Ledger, b: Ledger) -> list[dict]:
             if key in side.skipped and key not in other.skipped:
                 add(side.skipped[key], "同信号单侧跳过")
             for order in side.entries[key]:
-                if side is a:
-                    for fill in order.fills:
-                        if fill["role"] == "taker":
-                            add(fill, "挂单意外吃单")
-                if order.terminal and (order.status == "reject" or order.fills):
-                    add(
-                        order.terminal,
-                        "拒单" if order.status == "reject" else "部分成交后撤余",
-                    )
+                for event, reason in _order_anomalies(order, side is a):
+                    add(event, reason)
     return sorted(rows, key=lambda row: (row["time"], row["sequence"]))
 
 
@@ -169,7 +164,7 @@ def _samples(a: Ledger, b: Ledger) -> tuple[list[str], list[dict]]:
             orders = ledger.entries[key]
             if not orders:
                 reasons.append(
-                    f'{arm} 跳过 {ledger.skipped[key]["reason"]}' if key in ledger.skipped else f"{arm} 未提交"
+                    f"{arm} 跳过 {ledger.skipped[key]['reason']}" if key in ledger.skipped else f"{arm} 未提交"
                 )
             elif len(orders) != expected:
                 reasons.append(f"{arm} 降为 {len(orders)} 档")
@@ -231,17 +226,62 @@ def _business(events: list[dict]):
         yield row
 
 
+_MISSING = object()
+
+
 def _change(left, right, field="") -> dict:
     """Locate a differing leaf without returning an entire ledger."""
     if isinstance(left, dict) and isinstance(right, dict):
         for key in sorted(left.keys() | right.keys()):
-            if key not in left or key not in right or left[key] != right[key]:
-                return _change(left.get(key), right.get(key), f"{field}.{key}" if field else key)
+            if left.get(key, _MISSING) != right.get(key, _MISSING):
+                return _change(left.get(key, _MISSING), right.get(key, _MISSING), f"{field}.{key}" if field else key)
+    return _sequence_or_leaf(left, right, field)
+
+
+def _sequence_or_leaf(left, right, field: str) -> dict:
     if isinstance(left, list) and isinstance(right, list):
-        for index, (x, y) in enumerate(zip_longest(left, right)):
+        for index, (x, y) in enumerate(zip_longest(left, right, fillvalue=_MISSING)):
             if x != y:
                 return _change(x, y, f"{field}[{index}]")
+    return _leaf(left, right, field)
+
+
+def _leaf(left, right, field: str) -> dict:
+    if left is _MISSING or right is _MISSING:
+        if left is None or right is None:
+            return dict(field=field, original=left is not _MISSING, replay=right is not _MISSING)
+        left = None if left is _MISSING else left
+        right = None if right is _MISSING else right
+    if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
+        left, right = left is not None, right is not None
     return dict(field=field, original=left, replay=right)
+
+
+def _row_change(left, right) -> dict:
+    if left is not None and right is not None:
+        return _change(left, right)
+    if "kind" in (left or right):
+        return _leaf((left or {}).get("kind"), (right or {}).get("kind"), "row")
+    return _leaf(left, right, "row")
+
+
+def _path_changes(key: str, a: dict, b: dict):
+    for name in ("instrument", "arm", "start", "end", "budget", "capital", "received", "freeze_id"):
+        if a.get(name) != b.get(name):
+            yield dict(path_id=key, time=a["start"], sequence=None, **_change(a.get(name), b.get(name), name))
+            return
+    for left, right in (
+        (_business(a["events"]), _business(b["events"])),
+        (a["minutes"], b["minutes"]),
+        (a.get("lifecycle", ()), b.get("lifecycle", ())),
+    ):
+        for x, y in zip_longest(left, right):
+            if x != y:
+                first = x or y
+                yield dict(path_id=key, time=first["time"], sequence=first.get("sequence"), **_row_change(x, y))
+                break
+    if a["closing"] != b["closing"]:
+        yield dict(path_id=key, time=a["end"], sequence=None, **_change(a["closing"], b["closing"], "closing"))
 
 
 def difference(original: dict, replay: dict) -> dict | None:
@@ -250,61 +290,10 @@ def difference(original: dict, replay: dict) -> dict | None:
     for key in sorted(original["paths"].keys() | replay["paths"].keys()):
         a, b = original["paths"].get(key), replay["paths"].get(key)
         if not a or not b:
-            return dict(
-                path_id=key,
-                time=None,
-                sequence=None,
-                field="path",
-                original=bool(a),
-                replay=bool(b),
-            )
-        for name in (
-            "instrument",
-            "arm",
-            "start",
-            "end",
-            "budget",
-            "capital",
-            "received",
-            "freeze_id",
-        ):
-            if a.get(name) != b.get(name):
-                return dict(
-                    path_id=key,
-                    time=a["start"],
-                    sequence=None,
-                    **_change(a.get(name), b.get(name), name),
-                )
-        for left, right in (
-            (_business(a["events"]), _business(b["events"])),
-            (a["minutes"], b["minutes"]),
-            (a.get("lifecycle", ()), b.get("lifecycle", ())),
-        ):
-            for x, y in zip_longest(left, right):
-                if x != y:
-                    first = x or y
-                    if (x is None or y is None) and "kind" in first:
-                        x, y = (x or {}).get("kind"), (y or {}).get("kind")
-                    changes.append(
-                        dict(
-                            path_id=key,
-                            time=first["time"],
-                            sequence=first.get("sequence"),
-                            **_change(x, y, "row" if not x or not y else ""),
-                        )
-                    )
-                    break
-        if a["closing"] != b["closing"]:
-            changes.append(
-                dict(
-                    path_id=key,
-                    time=a["end"],
-                    sequence=None,
-                    **_change(a["closing"], b["closing"], "closing"),
-                )
-            )
+            return dict(path_id=key, time=None, sequence=None, field="path", original=bool(a), replay=bool(b))
+        changes.extend(_path_changes(key, a, b))
     if changes:
-        return min(changes, key=lambda d: (d["time"], d["sequence"] or float("inf")))
+        return min(changes, key=lambda d: (d["time"], d["sequence"] if d["sequence"] is not None else float("inf")))
     for base in sorted(original["comparisons"].keys() | replay["comparisons"].keys()):
         left, right = original["comparisons"].get(base), replay["comparisons"].get(base)
         if left != right:

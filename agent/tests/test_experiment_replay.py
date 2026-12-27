@@ -37,3 +37,37 @@ def test_same_wealth_does_not_mask_native_lifecycle_or_risk_stop(tmp_path: Path)
     archive("clone", "OrderPendingCancel", True)
     delta = compare()
     assert delta and delta["field"] == "terminal.halted" and delta["time"] == 5
+
+
+def test_earliest_difference_preserves_sequence_zero_before_minute_value() -> None:
+    from src.experiments.metrics import difference
+
+    def result(kind: str, wealth: str) -> dict:
+        path = dict(
+            events=[],
+            minutes=[dict(time=1, wealth=wealth)],
+            closing={},
+            lifecycle=[dict(time=1, sequence=0, kind=kind)],
+            start=0,
+            end=1,
+        )
+        return dict(paths={"BTC-A": path}, comparisons={})
+
+    delta = difference(result("OrderSubmitted", "5"), result("OrderAccepted", "4"))
+    assert delta and delta["field"] == "kind" and delta["sequence"] == 0
+
+
+def test_missing_row_reports_presence_without_copying_ledger_contents() -> None:
+    from src.experiments.metrics import difference
+
+    path = dict(events=[], minutes=[dict(time=1, wealth="5")], closing={}, start=0, end=1)
+    original = dict(paths={"BTC-A": path}, comparisons={})
+    replay = dict(paths={"BTC-A": dict(path, minutes=[])}, comparisons={})
+    assert difference(original, replay) == dict(
+        path_id="BTC-A",
+        time=1,
+        sequence=None,
+        field="row",
+        original=True,
+        replay=False,
+    )

@@ -103,18 +103,33 @@ def _binding(directory: Path, state: dict) -> dict:
     return dict(run_id=directory.parent.name, path_id=directory.name, freeze_id=state["freeze_id"])
 
 
+def _verify_files(directory: Path, proof: dict) -> None:
+    require(set(proof["files"]) == {"events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"}, "缺少账本文件")
+    for name, checksum in proof["files"].items():
+        require(_sha(directory / name) == checksum, "原始账本校验失败")
+
+
 def path_result(directory: Path, state: dict, market: dict, arm: str, *, seal: str | None = None) -> tuple[dict, str]:
     """Before publication bind the public result to its private completion receipt."""
     proof = parse_record((directory / "receipt.json").read_bytes())
     path = parse_record((directory / "result.json").read_bytes())
-    plan = state["plan"]
     actual = digest(proof)
     require(
         proof["binding"] == _binding(directory, state)
         and (seal is None or actual == seal)
         and digest(path) == proof["result"]
-        and proof["arm"] == arm == path["arm"]
-        and path["instrument"] == market["instrument"]
+        and proof["arm"] == arm == path["arm"],
+        "路径或结果回执不符",
+    )
+    _verify_inputs(proof, path, state["plan"], market)
+    _verify_files(directory, proof)
+    metrics.verify(path)
+    return path, actual
+
+
+def _verify_inputs(proof: dict, path: dict, plan: dict, market: dict) -> None:
+    require(
+        path["instrument"] == market["instrument"]
         and (path["start"], path["end"]) == (market["start"], market["end"])
         and proof["versions"] == plan["versions"]["runtime"]
         and proof["parameters"] == plan["parameters"]
@@ -122,11 +137,6 @@ def path_result(directory: Path, state: dict, market: dict, arm: str, *, seal: s
         and proof["received"] == path["received"] == {v["purpose"]: v["checksum"] for v in market["inputs"]},
         "输入、策略或结果回执不符",
     )
-    require(set(proof["files"]) == {"events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"}, "缺少账本文件")
-    for name, checksum in proof["files"].items():
-        require(_sha(directory / name) == checksum, "原始账本校验失败")
-    metrics.verify(path)
-    return path, actual
 
 
 def run_path(store: EvidenceStore, project: str, state: dict, market: dict, arm: str, directory: Path) -> str:

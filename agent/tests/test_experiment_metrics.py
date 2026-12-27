@@ -68,7 +68,7 @@ def _path(arm: str) -> dict:
             order_id=f"o{i}",
             leg="entry",
             tier=i,
-            trade_id=f"t{index+1}",
+            trade_id=f"t{index + 1}",
             role="maker" if passive else "taker",
             price=price,
             quantity=quantity,
@@ -140,6 +140,9 @@ def test_cheaper_but_less_complete_does_not_support_hypothesis() -> None:
         "6",
     )
     assert (a["tier2_canceled_quantity"], a["tier3_canceled_quantity"]) == ("4", "10")
+    assert (a["full"], a["partial"], a["unfilled"], a["unfilled_quantity"]) == (1, 1, 1, "14")
+    assert a["vwap"] == "99.625" and delta["submitted"] == 2
+    assert report["whole"]["A"]["downgraded"] == report["whole"]["B"]["downgraded"] == 0
     assert (a["quantity"], a["planned"], a["canceled_quantity"]) == ("16", "30", "14")
     assert (a["maker"], a["taker"], a["notional"], a["fee_per_10000"]) == (
         "0.22316",
@@ -229,6 +232,8 @@ def test_exclusions_stay_visible_in_whole_path() -> None:
         assert report["verdict"] == "证据不足" and report["included"] == []
         assert report["excluded"][0]["signal_id"] == SIGNAL and report["excluded"][0]["reasons"]
         assert report["whole"]["A"][key] == amount
+        if status == "pending":
+            assert report["whole"]["A"]["pending_quantity"] == "30"
         assert report["paired"]["B"]["submitted"] == 0
         assert report["whole"]["B"]["submitted"] == 1
     (anomaly,) = report["anomalies"]
@@ -360,14 +365,14 @@ def test_both_arms_complete_hold_across_midnight_then_exit(side: str) -> None:
         position, funding = ("30", "-0.3") if side == "long" else ("-30", "0.3")
         path = _path(arm)
         events = [e for e in path["events"] if e["kind"] not in ("cancel", "funding")]
-        sid = f"{SYMBOL}:{side}:{CONFIRM+2*END}"
+        sid = f"{SYMBOL}:{side}:{CONFIRM + 2 * END}"
         events[0]["direction"] = side
         for event in events:
             event.update(signal_id=sid, time=event["time"] + 2 * END)
         if arm == "A":
             for i, (e, fee) in enumerate(zip(events[-3:], ("0.14", "0.1386", "0.1372"))):
                 e.update(
-                    order_id=f"o{i+1}",
+                    order_id=f"o{i + 1}",
                     tier=i + 1,
                     quantity="10",
                     price=str(100 - i),
@@ -544,3 +549,43 @@ def test_entry_fill_requires_reported_role() -> None:
     path["events"][-3].pop("role")
     with pytest.raises(ValueError):
         verify(path)
+
+
+def test_first_divergence_uses_earliest_arm_and_stable_ties() -> None:
+    assert compare(_path("A"), _path("B"))["anomalies"][0]["first_arm"] == "A"
+    earlier = _path("B")
+    earlier["events"][1]["time"] -= 1
+    assert compare(_path("A"), earlier)["anomalies"][0]["first_arm"] == "B"
+
+
+def test_missing_and_relinked_rows_show_only_public_values() -> None:
+    from copy import deepcopy
+
+    from src.experiments.metrics import difference
+
+    path = _path("A")
+    original = dict(paths={"BTC-A": path}, comparisons={"BTC": {"included": [SIGNAL]}})
+    replay = deepcopy(original)
+    altered = replay["paths"]["BTC-A"]
+    altered["events"][9]["order_id"] = "o2"
+    diff = difference(original, replay)
+    assert diff and (diff["field"], diff["original"], diff["replay"]) == ("order_id", 1, 2)
+    altered["events"] = path["events"][:-1]
+    for a, b in [(original, replay), (replay, original)]:
+        diff = difference(a, b)
+        assert diff and {diff["original"], diff["replay"]} == {"funding", None}
+    replay["paths"].clear()
+    assert difference(original, replay)["field"] == "path"
+    assert difference(replay, original)["field"] == "path"
+    replay["paths"] = original["paths"]
+    replay["comparisons"]["BTC"]["included"] = [SIGNAL, "new"]
+    assert difference(original, replay)["replay"] == "new"
+    replay["comparisons"].clear()
+    assert difference(original, replay)["original"] is True
+    assert difference(replay, original)["original"] is False
+    replay["comparisons"]["BTC"] = {"included": [SIGNAL, None]}
+    assert difference(original, replay)["replay"] is True
+    assert difference(replay, original)["replay"] is False
+    replay["comparisons"]["BTC"] = {}
+    assert difference(original, replay)["original"] is True
+    assert difference(replay, original)["original"] is False
