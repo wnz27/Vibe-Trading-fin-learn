@@ -1121,6 +1121,7 @@
       "confirmGaps": "Confirmar el registro diario de datos faltantes",
       "gapsEnabled": "Registro diario de datos faltantes activado",
       "series": "Serie de investigación",
+      "dailyModel": "Usar el modelo guardado como máximo una vez por nuevo día de investigación (puede tener coste). Usar reglas locales antes de configurarlo y en informes retroactivos.",
       "rules": "Usar reglas locales (sin llamar a modelos)",
       "explain": "Permitir que el modelo interprete cifras anonimizadas (puede tener coste)",
       "saved": "Vínculo guardado",

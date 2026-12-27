@@ -101,9 +101,9 @@ def _job_id(project_id: str, series: str) -> str:
 
 
 def _preview_due(project_id: str, series: str, now: datetime) -> datetime | None:
-    # Confirming a producer keeps the receiver's original day and retry slot.
+    # Updating consent keeps the receiver's original day and retry slot.
     job = default_store().get(_job_id(project_id, series))
-    if job and job.is_nautilus_review and job.config["binding"].get("pending"):
+    if job and job.is_nautilus_review:
         return None if job.paused else datetime.fromtimestamp(job.next_run_at / 1000, timezone.utc)
     return _next_review(now)
 
@@ -125,15 +125,16 @@ def preview(
     *,
     explain: bool,
     local_rules: bool = False,
+    daily_model: bool = False,
     wait_for_source: bool = False,
     now: datetime | None = None,
 ) -> Record:
     """Validate the operator-selected project, source and optional model before consent."""
     _active(project_id)
     root = _root()
-    require(not (wait_for_source and explain), "等待接入时只记录缺口，不能授权模型")
-    require(not local_rules or not (explain or wait_for_source), "本地规则须单独选择")
+    require(sum((wait_for_source, explain, local_rules, daily_model)) <= 1, "等待接入与各解释方式须单独选择")
     binding = _selection(root, series, wait_for_source)
+    require(not daily_model or binding["mode"] == "simulation", "每日一次模型解释仅适用于已接入模拟序列")
     now = now or datetime.now(timezone.utc)
     due = None
     _check_project_mode(project_id, binding["mode"])
@@ -148,25 +149,36 @@ def preview(
         root_id=digest({"root": str(root)}),
         model=report.authorized_model()[0] if explain else "",
         local_rules=local_rules,
+        daily_model=daily_model,
         next_run=due.isoformat() if due else None,
         research_date=(due.date() - DAY).isoformat() if due else None,
     )
 
 
+def _can_update(current: Record, plan: Record) -> bool:
+    if current["binding"].get("pending"):
+        return not plan["binding"].get("pending")
+    return (
+        current["binding"] == plan["binding"]
+        and not current["model"] and not plan["model"]
+        and bool(current.get("daily_model")) != plan["daily_model"]
+    )
+
+
 def _confirm_source(current: ScheduledResearchJob, job: ScheduledResearchJob) -> ScheduledResearchJob:
-    """Upgrade a waiting receiver without replacing its dates, receipts or pause state."""
+    """Update consent without replacing dates, receipts or pause state."""
     binding = job.config["binding"]
     require(
         current.is_nautilus_review
         and current.project_id == job.project_id
         and current.config["root_id"] == job.config["root_id"]
-        and current.config["binding"] == _waiting(binding["series_id"])
+        and current.config["binding"] in (_waiting(binding["series_id"]), binding)
         and binding["mode"] == "simulation"
         and current.status != JobStatus.RUNNING
         and not current.delivery_channel,
-        "待接入任务不可用或已变化，请核对任务",
+        "任务不可用或已变化，请核对任务",
     )
-    current.config.update(binding=binding, model=job.config["model"], local_rules=job.config["local_rules"])
+    current.config.update({key: job.config[key] for key in ("binding", "model", "local_rules", "daily_model")})
     current.prompt = job.prompt
     require(default_store().update_current(current), "任务已变化，请重新预览")
     return current
@@ -198,11 +210,13 @@ def enable(plan: Record, *, now: datetime | None = None) -> ScheduledResearchJob
         pending = plan["binding"].get("pending", False)
         expected = preview(
             pid, series, explain=bool(plan["model"]), local_rules=plan.get("local_rules") is True,
+            daily_model=plan.get("daily_model") is True,
             wait_for_source=pending, now=now,
         )
         require(digest(plan) == digest(expected), "预览已变化，请重新确认")
-        if current and current.config.get("binding", {}).get("pending") and not pending:
-            return _confirm_source(current, job)
+        if current and current.is_nautilus_review and _can_update(current.config, plan):
+            with locked(_directory(job) / ".lock"):
+                return _confirm_source(current, job)
         default_store().create(job)
     return job
 
@@ -478,6 +492,36 @@ def _stage_report(path: Path, state: Record) -> str:
     return state.pop("pending_text")
 
 
+def _daily_pin(path: Path, state: Record, entry: report.ReviewEntry) -> str:
+    """At most one automatic attempt for a newly closed day, under the job lock."""
+    closed = date.fromisoformat(entry["research_date"]) + DAY
+    if entry["manual"] or state["history"] or datetime.fromisoformat(entry["checked_at"]).date() != closed:
+        return ""
+    pin = report.saved_pin()
+    if not pin:
+        return ""
+    target = path.parent / "daily-model.txt"
+    if not target.exists():
+        write_atomic(target, pin)
+    return pin if target.read_text(encoding="utf-8") == pin else ""
+
+
+def _interpret(job: ScheduledResearchJob, path: Path, state: Record) -> None:
+    entry: report.ReviewEntry = state["pending"]
+    summary = entry["summary"]
+    assert summary is not None
+    daily = job.config.get("daily_model")
+    pin = _daily_pin(path, state, entry) if daily else job.config["model"]
+    if job.config.get("local_rules") or (daily and not pin):
+        entry.update(choices=report.local_choices(summary), local_rules=True, outcome="review")
+        return
+    # Persist the request boundary. A crash must not repeat a paid call.
+    entry["error"] = "模型请求结果未知，请核对原请求"
+    write_atomic(path, json.dumps(state))
+    choices, error = report.explain(summary, pin)
+    entry.update(choices=choices, error=error, outcome="facts" if error else "review")
+
+
 def _finish_review(
     job: ScheduledResearchJob,
     path: Path,
@@ -493,18 +537,8 @@ def _finish_review(
     )
     if summary:
         require(fingerprint(summary) == entry["fingerprint"], "归档证据指纹不符")
-    if fresh and not entry["error"] and job.config.get("local_rules"):
-        assert summary is not None
-        entry.update(choices=report.local_choices(summary), local_rules=True, outcome="review")
-    elif fresh and not entry["error"]:
-        # Persist the request boundary. A crash must not repeat a paid call.
-        entry["error"] = "模型请求结果未知，请核对原请求"
-        write_atomic(path, json.dumps(state))
-        assert summary is not None
-        choices, error = report.explain(summary, job.config["model"])
-        entry.update(
-            choices=choices, error=error, outcome="facts" if error else "review"
-        )
+    if fresh and not entry["error"]:
+        _interpret(job, path, state)
     if entry["reason"] == "补充解释" and entry["outcome"] == "facts":
         state.pop("pending")
         write_atomic(path, json.dumps(state))

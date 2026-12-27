@@ -1121,6 +1121,7 @@
       "confirmGaps": "Konfirmasi pencatatan harian kekosongan data",
       "gapsEnabled": "Pencatatan harian kekosongan data diaktifkan",
       "series": "Seri riset",
+      "dailyModel": "Gunakan model tersimpan maksimal sekali per hari riset baru (mungkin berbayar). Gunakan aturan lokal sebelum konfigurasi dan untuk laporan susulan.",
       "rules": "Gunakan aturan lokal (tanpa memanggil model)",
       "explain": "Izinkan model menafsirkan angka anonim (mungkin berbayar)",
       "saved": "Tautan disimpan",

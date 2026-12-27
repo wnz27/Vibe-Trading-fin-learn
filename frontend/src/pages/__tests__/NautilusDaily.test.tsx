@@ -117,3 +117,17 @@ it("chooses local rules without authorizing a model", async () => {
     project_id: "project", series: "btc-okx", explain: false, local_rules: true,
   });
 });
+
+it("limits a saved model to new research days", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    ...pendingPlan, daily_model: true, binding: { mode: "simulation", path_id: "okx-default" },
+  });
+  render(<NautilusSetup projectId="project" refresh={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Research series"), { target: { value: "btc-okx" } });
+  fireEvent.click(screen.getByLabelText(/once per new research day/));
+  fireEvent.click(screen.getByText("Preview binding"));
+  expect(await screen.findByText(/okx-default/)).toBeVisible();
+  expect(JSON.parse(String(vi.mocked(request).mock.calls.at(-1)?.[1]?.body))).toEqual({
+    project_id: "project", series: "btc-okx", explain: false, daily_model: true,
+  });
+});

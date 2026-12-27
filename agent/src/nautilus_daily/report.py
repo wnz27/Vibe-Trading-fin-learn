@@ -32,13 +32,9 @@ class ReviewEntry(TypedDict):
     project_revision: NotRequired[str]
 
 
-def authorized_model() -> tuple[str, Callable[[Record], str]]:
-    """Pin the configured model and endpoint. Exclude agents and tool-capable CLI sessions."""
+def _connection(settings: dict[str, str]):
     from src.providers.registry import get_provider_capabilities
     from src.providers.selection import configured_selection, validate_model_selection
-    from src.providers.settings import current_settings
-
-    settings = current_settings()
     selection = configured_selection(settings)
     require(
         get_provider_capabilities(selection.provider).backend
@@ -47,6 +43,28 @@ def authorized_model() -> tuple[str, Callable[[Record], str]]:
     )
     _, config = validate_model_selection(selection.to_dict(), settings=settings)
     pin = f"{config.provider}/{config.model} · {digest({'url': config.base_url})[:12]}"
+    return pin, config
+
+
+def saved_pin() -> str:
+    """Only an explicitly saved API connection can activate daily model access."""
+    from src.providers.settings import SettingsStore
+
+    store = SettingsStore()
+    try:
+        if not store.path.is_file():
+            return ""
+        pin, config = _connection(store.read())
+        return pin if config.api_key else ""
+    except (OSError, ValueError, RuntimeError):
+        return ""
+
+
+def authorized_model() -> tuple[str, Callable[[Record], str]]:
+    """Pin the configured model and endpoint. Exclude agents and tool-capable CLI sessions."""
+    from src.providers.settings import current_settings
+
+    pin, config = _connection(current_settings())
 
     def choose(facts: Record) -> str:
         from src.config.accessor import get_env_config

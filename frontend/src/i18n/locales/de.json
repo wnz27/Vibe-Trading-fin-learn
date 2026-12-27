@@ -1121,6 +1121,7 @@
       "confirmGaps": "Tägliche Erfassung von Datenlücken bestätigen",
       "gapsEnabled": "Tägliche Erfassung von Datenlücken aktiviert",
       "series": "Forschungsreihe",
+      "dailyModel": "Gespeichertes Modell höchstens einmal pro neuem Forschungstag nutzen (ggf. kostenpflichtig). Bis zur Einrichtung und für Nachträge gelten lokale Regeln.",
       "rules": "Lokale Regeln verwenden (ohne Modellaufrufe)",
       "explain": "Modell darf anonymisierte Zahlen auswerten (ggf. kostenpflichtig)",
       "saved": "Verknüpfung gespeichert",

@@ -1121,6 +1121,7 @@
       "confirmGaps": "Confirm daily gap tracking",
       "gapsEnabled": "Daily gap tracking enabled",
       "series": "Research series",
+      "dailyModel": "Use the saved model at most once per new research day (may incur fees). Backfills and unconfigured days use local rules.",
       "rules": "Use local rules (no model calls)",
       "explain": "Allow model interpretation of sanitized figures (may incur fees)",
       "saved": "Binding saved",

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { request, type NautilusOutcome } from "@/lib/api";
 
 type Refresh = { refresh: () => Promise<void> };
-type ReviewMode = "facts" | "explain" | "wait" | "rules";
+type ReviewMode = "facts" | "explain" | "wait" | "rules" | "daily";
 type Plan = {
   project_id: string;
   binding:
@@ -13,6 +13,7 @@ type Plan = {
   research_date: string | null;
   model: string;
   local_rules?: boolean;
+  daily_model?: boolean;
 };
 const button = "rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50";
 const input = "rounded-md border bg-background px-2.5 py-1.5 text-sm";
@@ -34,7 +35,8 @@ function BindingPreview({ plan }: { plan: Plan }) {
       )}
       <p>{plan.next_run ? t("scheduled.nautilus.next", { day: plan.research_date, at: plan.next_run })
         : t(plan.binding.mode === "diagnostic" ? "scheduled.nautilus.diagnostic" : "automation.paused")}</p>
-      {!plan.binding.pending && <p>{plan.local_rules ? t("scheduled.nautilus.rules") : plan.model || t("scheduled.nautilus.facts")}</p>}
+      {!plan.binding.pending && <p>{plan.daily_model ? t("scheduled.nautilus.dailyModel")
+        : plan.local_rules ? t("scheduled.nautilus.rules") : plan.model || t("scheduled.nautilus.facts")}</p>}
     </div>
   );
 }
@@ -58,6 +60,11 @@ function ReviewOptions({ mode, busy, onChange }: {
         {t("scheduled.nautilus.rules")}
       </label>
       <label className="flex items-center gap-1">
+        <input type="checkbox" checked={mode === "daily"} disabled={busy || mode === "wait"}
+          onChange={e => onChange(e.target.checked ? "daily" : "facts")} />
+        {t("scheduled.nautilus.dailyModel")}
+      </label>
+      <label className="flex items-center gap-1">
         <input type="checkbox" checked={mode === "explain"} disabled={busy || mode === "wait"}
           onChange={e => onChange(e.target.checked ? "explain" : "facts")} />
         {t("scheduled.nautilus.explain")}
@@ -69,6 +76,15 @@ function ReviewOptions({ mode, busy, onChange }: {
 function setupActionLabel(plan: Plan | undefined) {
   if (!plan) return "scheduled.nautilus.preview";
   return plan.binding.pending ? "scheduled.nautilus.confirmGaps" : "scheduled.nautilus.confirm";
+}
+
+function reviewOptions(mode: ReviewMode) {
+  return {
+    explain: mode === "explain",
+    local_rules: mode === "rules" ? true : undefined,
+    daily_model: mode === "daily" ? true : undefined,
+    wait_for_source: mode === "wait" ? true : undefined,
+  };
 }
 
 export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: string }) {
@@ -84,11 +100,7 @@ export function NautilusSetup({ projectId, refresh }: Refresh & { projectId: str
     try {
       if (!plan) {
         setPlan(await request<Plan>("/scheduled-runs/nautilus/preview", {
-          method: "POST", body: JSON.stringify({
-            series, project_id: projectId, explain: mode === "explain",
-            local_rules: mode === "rules" ? true : undefined,
-            wait_for_source: mode === "wait" ? true : undefined,
-          }),
+          method: "POST", body: JSON.stringify({ series, project_id: projectId, ...reviewOptions(mode) }),
         }));
       } else {
         await request("/scheduled-runs/nautilus/confirm", { method: "POST", body: JSON.stringify(plan) });

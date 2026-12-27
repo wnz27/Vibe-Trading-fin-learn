@@ -19,6 +19,7 @@ class Selection(BaseModel):
     series: str
     explain: bool = False
     local_rules: bool = False
+    daily_model: bool = False
     wait_for_source: bool = False
 
 
@@ -50,6 +51,7 @@ def register(app: FastAPI, auth: Callable[..., Any]) -> None:
                 selection.series,
                 explain=selection.explain,
                 local_rules=selection.local_rules,
+                daily_model=selection.daily_model,
                 wait_for_source=selection.wait_for_source,
             )
         except Invalid as exc:

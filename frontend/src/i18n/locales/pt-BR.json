@@ -1121,6 +1121,7 @@
       "confirmGaps": "Confirmar registro diário de lacunas",
       "gapsEnabled": "Registro diário de lacunas ativado",
       "series": "Série de pesquisa",
+      "dailyModel": "Usar o modelo salvo no máximo uma vez por novo dia de pesquisa (pode haver custos). Usar regras locais até a configuração e em relatórios retroativos.",
       "rules": "Usar regras locais (sem chamadas ao modelo)",
       "explain": "Permitir que o modelo interprete números anonimizados (pode haver custos)",
       "saved": "Vínculo salvo",

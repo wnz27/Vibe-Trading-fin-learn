@@ -821,3 +821,76 @@ def test_local_rules_file_only_grounded_choices_without_model(project, replay, m
     assert note.verification_status == "unverified"
     assert "本地规则解释，未调用模型" in note.content
     assert "值得复查的变化" in note.content and "待验证问题" in note.content
+
+
+def test_saved_daily_model_budget_excludes_backfills_retries_and_changed_endpoints(project, daily, monkeypatch):
+    from src.nautilus_daily import report
+    from src.nautilus_daily.exporter import register
+    from src.nautilus_daily.service import enable, preview, replay_day, run_review
+    from src.scheduled_research import service
+
+    store, pid = project
+    root, run, proof = daily
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    now = datetime(2025, 4, 9, 0, 15, tzinfo=UTC)
+    selection = preview(pid, "daily", explain=False, daily_model=True, now=now)
+    assert not selection["model"] and selection["daily_model"]
+    job = enable(selection, now=now)
+    calls = []
+    pin = ""
+    monkeypatch.setattr(report, "saved_pin", lambda: pin)
+    monkeypatch.setattr(report, "authorized_model", lambda: (pin, lambda facts: calls.append(facts) or '["execution"]'))
+    for offset in range(3):
+        day = FIRST + timedelta(days=offset)
+        register(root, "daily", day, run.parent / "state", run, proof, exit_code=0, source="perp")
+        publish(root, "daily", day, registry=run.parent / "state")
+        receipt = run_review(job, day, now + timedelta(days=offset))
+        assert receipt["outcome"] == "review"
+        note = store.filed_revision(receipt["project_revision"])[0]
+        assert ("未调用模型" in note.content) == (offset != 1)
+        assert run_review(job, day, now + timedelta(days=offset))["project_revision"] == note.filed_reference
+        assert replay_day(job.id, day)["project_revision"] == note.filed_reference
+        assert len(calls) == min(1, offset)
+        pin = "new-provider" if offset else "first-provider"
+
+
+def test_daily_model_never_sends_manual_or_stale_evidence(project, daily, monkeypatch):
+    from src.nautilus_daily import report
+    from src.nautilus_daily.exporter import register
+    from src.nautilus_daily.service import enable, preview, replay_day, run_review
+    from src.scheduled_research import service
+
+    _, pid = project
+    root, run, proof = daily
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    monkeypatch.setattr(report, "authorized_model", lambda: pytest.fail("unexpected call"))
+    job = enable(preview(pid, "daily", explain=False, daily_model=True))
+    for offset in range(2):
+        day = FIRST + timedelta(days=offset)
+        register(root, "daily", day, run.parent / "state", run, proof, exit_code=0, source="perp")
+        publish(root, "daily", day, registry=run.parent / "state")
+    assert replay_day(job.id, FIRST)["outcome"] == "review"
+    assert run_review(job, FIRST + timedelta(days=1), datetime.now(UTC))["outcome"] == "review"
+
+
+def test_changing_daily_consent_keeps_binding_history_and_planned_slot(project, daily, monkeypatch):
+    from src.nautilus_daily.service import enable, preview, replay_day
+    from src.scheduled_research import service
+    from src.nautilus_daily.contract import Invalid
+
+    _, pid = project
+    monkeypatch.setattr(service, "scheduler_status", lambda: {"executable": True})
+    now = datetime(2025, 4, 9, 0, 10, tzinfo=UTC)
+    job = enable(preview(pid, "daily", explain=False, local_rules=True, now=now), now=now)
+    receipt = replay_day(job.id, FIRST)
+    later = now + timedelta(minutes=6)
+    plan = preview(pid, "daily", explain=False, daily_model=True, now=later)
+    assert plan["next_run"] == job.config["next_run"]
+    assert plan["research_date"] == str(FIRST)
+    current = enable(plan, now=later)
+    assert current.created_at == job.created_at and current.run_history[0] == receipt
+    assert current.config["daily_model"] and not current.config["local_rules"]
+    disabled = enable(preview(pid, "daily", explain=False, local_rules=True, now=later), now=later)
+    assert not disabled.config["daily_model"] and disabled.config["local_rules"]
+    with pytest.raises(Invalid):
+        preview(pid, "daily", daily_model=True, explain=True, now=now)

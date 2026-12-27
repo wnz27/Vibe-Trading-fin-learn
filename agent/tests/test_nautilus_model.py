@@ -176,3 +176,17 @@ def test_review_distinguishes_evidence_from_follow_up_questions(project, replay)
     gap, _ = store.filed_revision(result["project_revision"])
     assert "胜率及盈亏归因无法核实" in gap.content
     assert "事件 未知" in gap.content
+
+
+def test_daily_pin_requires_saved_credentials_instead_of_an_ambient_key(model, monkeypatch, tmp_path):
+    from src.nautilus_daily.report import saved_pin
+    from src.providers import settings
+
+    path = tmp_path / ".env"
+    store = settings.SettingsStore(path=path)
+    monkeypatch.setattr(settings, "SettingsStore", lambda: store)
+    assert saved_pin() == ""
+    path.write_text("LANGCHAIN_PROVIDER=openai\nLANGCHAIN_MODEL_NAME=offline\nOPENAI_BASE_URL=https://offline.invalid/v1\n")
+    assert saved_pin() == ""
+    path.write_text(path.read_text() + "OPENAI_API_KEY=offline-test\n")
+    assert saved_pin() == model[1]
