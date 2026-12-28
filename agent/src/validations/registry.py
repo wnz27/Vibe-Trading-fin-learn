@@ -1,20 +1,18 @@
 """Durable, cross-project claims in the independent executor's research library."""
 
-import os
 from pathlib import Path
 
+from src.config.evidence import nautilus_data_root
 from src.nautilus_daily.contract import digest, identifier, parse_record, require
 from src.nautilus_daily.okx import DAY
 from src.projects.files import locked, write_atomic
 from src.projects.store import canonical_json, now_iso
 
-DEFAULT_LIBRARY = Path.home() / "local_data" / "zk_n_data"
 WARMUP = 90 * DAY
 
 
 def library() -> Path:
-    root = os.getenv("NAUTILUS_PATH")
-    return (Path(root) if root else DEFAULT_LIBRARY).resolve() / "runs" / "perp"
+    return nautilus_data_root() / "runs" / "perp"
 
 
 def overlaps(a: dict, b: dict) -> bool:

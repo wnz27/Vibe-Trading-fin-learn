@@ -7,7 +7,18 @@ import pytest
 
 from src.nautilus_daily.contract import Invalid
 from src.nautilus_daily.okx import DAY
-from src.validations.registry import Registry
+from src.validations.registry import Registry, library
+
+
+def test_library_uses_the_current_home_unless_nautilus_path_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("NAUTILUS_PATH", raising=False)
+    assert library() == tmp_path.resolve() / "local_data/zk_n_data/runs/perp"
+    monkeypatch.setenv("NAUTILUS_PATH", str(tmp_path / "executor"))
+    assert library() == tmp_path.resolve() / "executor/runs/perp"
 
 
 def request(
