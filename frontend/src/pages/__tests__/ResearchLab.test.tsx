@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router";
 import { ResearchLab } from "../ResearchLab";
 
-const mock = vi.hoisted(() => ({getResearchLabCatalog:vi.fn(),startResearchLabJob:vi.fn(),getResearchLabJob:vi.fn(),downloadResearchLabAccounts:vi.fn(),downloadResearchLabReport:vi.fn(),downloadResearchLabOosEquity:vi.fn(),downloadResearchLabFoldSummary:vi.fn()}));
+const mock = vi.hoisted(() => ({getLinkedProjects:vi.fn(),getResearchLabCatalog:vi.fn(),startResearchLabJob:vi.fn(),getResearchLabJob:vi.fn(),downloadResearchLabAccounts:vi.fn(),downloadResearchLabReport:vi.fn(),downloadResearchLabOosEquity:vi.fn(),downloadResearchLabFoldSummary:vi.fn()}));
 vi.mock("@/lib/api",()=>({api:mock}));
 const catalog={runs:[{id:"baseline",codes:["AAPL.US"],start_date:"2026-01-01",end_date:"2026-06-01",has_prices:true,has_trace:false,parameters:{fast:10,slow:40}},
   {id:"research-run",codes:[],has_prices:false,has_trace:true,parameters:{}}],
@@ -11,6 +11,7 @@ const catalog={runs:[{id:"baseline",codes:["AAPL.US"],start_date:"2026-01-01",en
 beforeEach(()=>{
   Object.values(mock).forEach(fn=>fn.mockReset());history.replaceState(null,"","/");
   mock.getResearchLabCatalog.mockResolvedValue(catalog);
+  mock.getLinkedProjects.mockResolvedValue({ projects: [] });
   mock.startResearchLabJob.mockResolvedValue({id:"job1",action:"factor_audit",status:"completed",result:{kind:"factor_audit",count:1,finding_count:0,rows:[{id:"gtja191_149",minimum_bars:253,policy:"conditional_sample",valid:true}]}});
 });
 
@@ -358,7 +359,10 @@ it("keeps large tapes available and pages both fill lists together", async () =>
     result: { kind: "execution", feed: "bar_open", engine: "paper", version: "1",
       identical: true, differences: [], batch: journal, incremental: journal },
   });
+  mock.getLinkedProjects.mockResolvedValue({ projects: [{ project_id: "tapes", name: "Tape audit", status: "active" }] });
   render(<ResearchLab />, { wrapper: MemoryRouter });
+  expect(await screen.findByRole("link", { name: "Tape audit" })).toHaveAttribute("href", "/projects/tapes");
+  expect(mock.getLinkedProjects).toHaveBeenCalledWith({ study_id: "large" });
   expect(await screen.findAllByText("100 USD")).toHaveLength(2);
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByText("125 USD")).toBeNull();

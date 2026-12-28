@@ -9,6 +9,7 @@ const apiMock = vi.hoisted(() => ({
   getRun: vi.fn(),
   getRunCode: vi.fn(),
   getRunFactor: vi.fn(),
+  getLinkedProjects: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({ api: apiMock }));
@@ -57,6 +58,7 @@ describe("RunDetail page", () => {
     apiMock.getRun.mockReset();
     apiMock.getRunCode.mockReset();
     apiMock.getRunFactor.mockReset();
+    apiMock.getLinkedProjects.mockReset().mockResolvedValue({ projects: [] });
   });
 
   it.each([
@@ -816,7 +818,10 @@ it.each([[" ", false], ["0", true]] as const)("only totals fully reported trade 
     ],
   });
   apiMock.getRunCode.mockResolvedValue({});
+  apiMock.getLinkedProjects.mockResolvedValue({ projects: [{ project_id: "fills", name: "Fill audit", status: "active" }] });
   renderRunDetail("/runs/sample");
+  expect(await screen.findByRole("link", { name: "Fill audit" })).toHaveAttribute("href", "/projects/fills");
+  expect(apiMock.getLinkedProjects).toHaveBeenCalledWith({ run_id: "sample" });
   fireEvent.click(await screen.findByRole("tab", { name: "Trades" }));
   expect(screen.queryByText(/Total P&L/i) !== null).toBe(complete);
   expect(screen.getAllByText("+0.0012")).toHaveLength(complete ? 2 : 1);
