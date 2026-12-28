@@ -95,43 +95,43 @@ def validate_origin(state: dict) -> None:
     require(state["validator"] == version(), "验证器版本已变更，需重新评审")
 
 
-def issues(criteria: dict, windows: list[dict], holdout: dict | None, source: dict, floor: str) -> list[str]:
-    """Blank, contradictory or unsupported conditions have no executable interpretation."""
+def _fields(criteria: dict) -> list[str]:
     keys = {*COUNTS, *AMOUNTS, "basis", "development_end", "regimes", "parameter", "recovery_required"}
     require(criteria.keys() <= keys, "包含未定义的评审条件")
     errors = [f"{key} · 缺少必需条件" for key in sorted(keys - criteria.keys())]
     for key in COUNTS:
-        if key in criteria and not (type(criteria[key]) is int and 0 < criteria[key] <= 10**8):
+        if key in criteria and not _count(criteria[key]):
             errors.append(f"{key} · 须为正整数")
     for key in AMOUNTS:
-        if key in criteria and not (
-            isinstance(criteria[key], str) and re.fullmatch(r"-?[0-9]{1,10}(?:\.[0-9]{1,12})?", criteria[key])
-        ):
+        if key in criteria and not _amount(criteria[key]):
             errors.append(f"{key} · 请按指定单位填写十进制阈值")
-    if errors:
-        return errors
-    if type(criteria["recovery_required"]) is not bool:
-        errors.append("恢复期限须指定为必需或观察")
-    if not isinstance(criteria["basis"], str) or not criteria["basis"].strip():
-        errors.append("需说明调参截止及库外暴露依据")
-    else:
-        public_text(criteria["basis"])
-    try:
-        cutoff = date.fromisoformat(criteria["development_end"])
-        if cutoff.isoformat() < max(source["development_end"], floor):
-            errors.append("开发截止早于已用样本")
-    except (TypeError, ValueError):
-        return errors + ["开发与调参截止日无效"]
-    n = len(windows)
-    if n < 2 or max(criteria["passing_windows"], criteria["scenario_windows"]) > n:
-        errors.append("至少两窗且达标数不可超过总窗数")
-    regimes = criteria["regimes"]
-    if not (
+    return errors
+
+
+def _count(value: object) -> bool:
+    return type(value) is int and 0 < value <= 10**8
+
+
+def _amount(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,10}(?:[.][0-9]{1,12})?", value) is not None
+
+
+def _regimes(regimes: object, windows: int) -> bool:
+    # At least two distinct regimes must be possible even when all minima are zero.
+    return (
         isinstance(regimes, dict)
         and regimes.keys() == {"up", "down", "flat"}
         and all(type(v) is int and v >= 0 for v in regimes.values())
-        and sum(regimes.values()) <= n
-    ):
+        and sum(regimes.values()) <= windows
+        and max(regimes.values()) < windows
+    )
+
+
+def _limits(criteria: dict, n: int) -> list[str]:
+    errors = []
+    if n < 2 or max(criteria["passing_windows"], criteria["scenario_windows"]) > n:
+        errors.append("至少两窗且达标数不可超过总窗数")
+    if not _regimes(criteria["regimes"], n):
         errors.append("环境最低窗数不完整或不可满足")
     if criteria["observation_days"] > 89 or Decimal(criteria["regime_pct"]) <= 0:
         errors.append("观察期须为 1–89 天且环境阈值为正")
@@ -140,6 +140,19 @@ def issues(criteria: dict, windows: list[dict], holdout: dict | None, source: di
         or min(Decimal(criteria[k]) for k in ("max_drop_pp", "max_drawdown_increase_pp")) < 0
     ):
         errors.append("风险或退化上限无效")
+    return errors
+
+
+def _periods(criteria: dict, windows: list[dict], holdout: dict | None, floor: str) -> list[str]:
+    try:
+        cutoff = date.fromisoformat(criteria["development_end"])
+    except (TypeError, ValueError):
+        return ["开发与调参截止日无效"]
+    if cutoff.isoformat() != criteria["development_end"]:
+        return ["开发与调参截止日无效，须为 YYYY-MM-DD"]
+    errors = []
+    if cutoff.isoformat() < floor:
+        errors.append("开发截止早于已用样本")
     end = ((cutoff - EPOCH).days + 1) * DAY
     for i, w in enumerate(windows, 1):
         if w["start"] < end:
@@ -149,6 +162,22 @@ def issues(criteria: dict, windows: list[dict], holdout: dict | None, source: di
         end = w["end"]
     if not holdout or holdout["start"] < end:
         errors.append("最终留出须位于全部滚动计分窗之后")
+    return errors
+
+
+def issues(criteria: dict, windows: list[dict], holdout: dict | None, source: dict, floor: str) -> list[str]:
+    """Blank, contradictory or unsupported conditions have no executable interpretation."""
+    errors = _fields(criteria)
+    if errors:
+        return errors
+    if type(criteria["recovery_required"]) is not bool:
+        errors.append("恢复期限须指定为必需或观察")
+    if not isinstance(criteria["basis"], str) or not criteria["basis"].strip():
+        errors.append("需说明调参截止及库外暴露依据")
+    else:
+        public_text(criteria["basis"])
+    errors.extend(_limits(criteria, len(windows)))
+    errors.extend(_periods(criteria, windows, holdout, max(source["development_end"], floor)))
     try:
         engine.scenarios(source["parameters"], criteria)
     except (Invalid, ValueError) as exc:
