@@ -60,11 +60,16 @@ export function AutomationPanel({
   const [state, setState] = useState<State>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const actionScope = useRef(0);
   const [busy, setBusy] = useState("");
   const [revision, refresh] = useState(0);
   const latest = useRef<number | undefined>(undefined);
   const notify = useRef(updated);
   notify.current = updated;
+  useEffect(() => {
+    actionScope.current += 1;
+    setError(false);
+  }, [account, offset]);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -87,7 +92,6 @@ export function AutomationPanel({
           return;
         }
         setState(data);
-        setError(false);
         pending = data.tasks.some((task) => task.running || task.queued);
         if (pending) delay = 1500;
         const seq = data.tasks[0]?.history[0]?.seq ?? 0;
@@ -115,6 +119,7 @@ export function AutomationPanel({
     };
   }, [account, revision, offset]);
   async function pauseResearch(paused: boolean) {
+    const scope = actionScope.current;
     setBusy("research");
     try {
       const research = await request<State["research"]>("/scheduled-runs/status", {
@@ -124,12 +129,13 @@ export function AutomationPanel({
       setError(false);
       refresh(n => n + 1);
     } catch {
-      setError(true);
+      if (actionScope.current === scope) setError(true);
     } finally {
       setBusy("");
     }
   }
   async function act(task: Task, action: string) {
+    const scope = actionScope.current;
     setBusy(task.id);
     try {
       if (!task.host && task.kind !== "thesis" && action === "check") {
@@ -151,9 +157,10 @@ export function AutomationPanel({
           "/api/automations?" + new URLSearchParams({ key: task.id, action, revision: task.revision }),
           { method: "POST" },
         );
+      setError(false);
       refresh((n) => n + 1);
     } catch {
-      setError(true);
+      if (actionScope.current === scope) setError(true);
     } finally {
       setBusy("");
     }

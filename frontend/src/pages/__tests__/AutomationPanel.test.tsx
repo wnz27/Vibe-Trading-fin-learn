@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { vi, expect, it } from "vitest";
 import { AutomationPanel, ResearchControls } from "../AutomationPanel";
@@ -130,20 +130,64 @@ it("returns to the last available page when the final task disappears", async ()
   ]);
 });
 
+it("clears a failed task action on successful retry or a change of account", async () => {
+  respond();
+  const { rerender } = render(<AutomationPanel account="one" />);
+  vi.mocked(request).mockRejectedValueOnce(new Error("Denied"));
+  fireEvent.click(await screen.findByText("automation.pause"));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  vi.mocked(request).mockResolvedValueOnce({ accepted: true });
+  respond({ enabled: 0 });
+  fireEvent.click(screen.getByText("automation.pause"));
+  expect(await screen.findByText("automation.resume")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  vi.mocked(request).mockRejectedValueOnce(new Error("Denied"));
+  fireEvent.click(screen.getByText("automation.resume"));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  respond({ id: "paper:two" });
+  rerender(<AutomationPanel account="two" />);
+  expect(await screen.findByText("automation.pause")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("does not report an earlier page's failed action on the next page", async () => {
+  const action = Promise.withResolvers<unknown>();
+  vi.mocked(request).mockResolvedValueOnce({ total: 26, tasks: [task] })
+    .mockReturnValueOnce(action.promise)
+    .mockResolvedValueOnce({ total: 26, tasks: [{ ...task, id: "paper:two", label: "Other" }] });
+  render(<MemoryRouter><AutomationPanel /></MemoryRouter>);
+  fireEvent.click(await screen.findByText("automation.pause"));
+  fireEvent.click(screen.getByRole("button", { name: "reports.next" }));
+  expect(await screen.findByText("Other")).toBeVisible();
+  await act(async () => action.reject(new Error("Denied")));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("changes only research dispatch and displays the server result", async () => {
   const running = { enabled: true, running: true, paused: false, executable: true };
   const paused = { ...running, paused: true, executable: false };
-  vi.mocked(request).mockResolvedValueOnce({ total: 0, tasks: [], research: running })
-    .mockResolvedValueOnce(paused)
-    .mockResolvedValueOnce({ total: 0, tasks: [], research: paused })
-    .mockRejectedValueOnce(new Error("Denied"));
+  const snapshot = { total: 0, tasks: [], research: running };
+  const refresh = Promise.withResolvers<typeof snapshot>();
+  const read = vi.fn().mockResolvedValueOnce(snapshot).mockReturnValueOnce(refresh.promise).mockResolvedValue(snapshot);
+  const update = vi.fn().mockResolvedValueOnce(paused).mockRejectedValueOnce(new Error("Denied")).mockResolvedValueOnce(running);
+  vi.mocked(request).mockClear().mockImplementation(path => path === "/scheduled-runs/status" ? update() : read());
   render(<AutomationPanel />);
   fireEvent.click(await screen.findByText("scheduled.pauseResearch"));
   expect(await screen.findByText("scheduled.schedulerPaused")).toBeVisible();
   expect(request).toHaveBeenCalledWith("/scheduled-runs/status", {
     method: "PUT", body: JSON.stringify({ paused: true }),
   });
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByText("scheduled.resumeResearch"));
   expect(await screen.findByRole("alert")).toBeVisible();
+  expect(request).toHaveBeenCalledWith("/scheduled-runs/status", {
+    method: "PUT", body: JSON.stringify({ paused: false }),
+  });
+  await act(async () => refresh.resolve({ ...snapshot, research: paused }));
   expect(screen.getByText("scheduled.schedulerPaused")).toBeVisible();
+  expect(screen.getByRole("alert")).toBeVisible();
+  fireEvent.click(screen.getByText("scheduled.resumeResearch"));
+  expect(await screen.findByText("scheduled.schedulerRunning")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
