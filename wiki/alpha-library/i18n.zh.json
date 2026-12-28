@@ -657,8 +657,8 @@
    "zh": "SMA 映射为 ewm(alpha=2/10)。"
   },
   "gtja191_115": {
-   "en": "x^y -> np.power after rank.",
-   "zh": "x^y 在排名之后映射为 np.power。"
+   "en": "Rank powers require both operands to be observed.",
+   "zh": "排名幂运算要求底数和指数都有有效值。"
   },
   "gtja191_116": {
    "en": "Rolling OLS slope vs. linear index; cov(c,t,20)/var(t,20).",
