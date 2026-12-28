@@ -57,7 +57,10 @@ class FrozenTape(Tape):
 
 def _open_stream(objects, data, purpose, instrument, start, end):
     identity, metadata = data["identity"], data["metadata"]
-    require(digest(identity) == data["id"] and identity["instrument"] == instrument, f"{purpose} 输入身份不一致")
+    require(
+        digest(identity) == data["id"] and identity["instrument"] == instrument and identity["kind"] == data["kind"],
+        f"{purpose} 输入身份不一致",
+    )
     path = Path(objects) / data["id"]
     series = identity["series"]
     begin = start - 90 * DAY if purpose == "warmup" else start
@@ -81,7 +84,9 @@ def _open_stream(objects, data, purpose, instrument, start, end):
 def _availability(purpose, begin, until, period, bars, details):
     for ts, bar, detail in zip(range(begin, until, period), bars, details, strict=True):
         require(
-            bar.ts_event == ts and bar.ts_init == ts + period and detail["available_at"] * MS <= ts + period,
+            bar.ts_event == ts == detail["time"] * MS
+            and bar.ts_init == ts + period == detail["close_time"] * MS
+            and detail["available_at"] * MS == bar.ts_init,
             f"{purpose} 未及时可用 {ts // MS}",
         )
 

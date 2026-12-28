@@ -24,7 +24,7 @@ def run(tmp_path: Path, request: pytest.FixtureRequest) -> Replay:
     return _trial(tmp_path, getattr(request, "param", None))
 
 
-def _trial(tmp_path, adjust=None):
+def _freeze(tmp_path, adjust=None):
     instrument, streams = market("BTC")
     if adjust:
         adjust({k: (s, v) for k, s, v in streams})
@@ -42,6 +42,11 @@ def _trial(tmp_path, adjust=None):
             metadata = {"records_checksum": identity["checksum"]}
         inputs[purpose] = dict(kind=kind, identity=identity, metadata=metadata, id=key)
 
+    return inputs
+
+
+def _trial(tmp_path, adjust=None):
+    inputs = _freeze(tmp_path, adjust)
     frozen = installed_versions()
 
     def replay(arm, archive=None, binding=None, **parameters):
@@ -61,14 +66,28 @@ def test_two_arms_fill_only_after_first_complete_minute_and_balance(run: Replay,
         assert set(proof["files"]) == {"events.jsonl", "wealth.csv.gz", "terminal.json", "metrics.json"}
         assert proof["result"] == digest(path)
         assert proof["binding"] == binding
+        metrics = json.loads((tmp_path / arm / "metrics.json").read_text())["development"]
+        assert metrics["unexpected_taker"] == 0
         events = path["events"]
         (signal,) = [e for e in events if e["kind"] == "signal"]
         assert signal["time"] == BEGIN + 5 * HOUR
+        assert signal["signal_id"] == f"BTC-USDT-SWAP.OKX:long:{signal['time']}"
+        assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))
+        rates = [e for e in events if e["kind"] == "rate"]
+        assert [e["time"] for e in rates] == [BEGIN + i * HOUR for i in (8, 16, 24)]
+        assert all("signal_id" not in e and e["available_at"] == e["time"] + 1 for e in rates)
+        (plan,) = [e for e in events if e["kind"] == "plan"]
+        assert (plan["unused"], plan["reason"]) == ("60" if arm == "A" else "0", "approved")
         submit = [e for e in events if e["kind"] == "submit" and e["leg"] == "entry"]
         assert len(submit) == (3 if arm == "A" else 1)
         assert submit[0]["time"] == signal["time"] + 500
+        assert [(e["order_id"], e["tier"]) for e in submit] == [(f"o{i}", i) for i in range(1, len(submit) + 1)]
+        assert all(e["tier"] == 0 for e in events if e.get("leg") == "exit")
+        assert [e["reason"] for e in events if e["kind"] == "cancel"] == (["expired", "expired"] if arm == "A" else [])
         assert [e for e in events if e["kind"] == "arrive"][0]["time"] == signal["time"] + 700
         fills = [e for e in events if e["kind"] == "fill"]
+        assert fills[0]["before"] == "0"
+        assert [e["trade_id"] for e in fills] == [f"t{i}" for i in range(1, len(fills) + 1)]
         assert fills[0]["time"] == signal["time"] + (180000 if arm == "A" else 120000)
         assert [e["quantity"] for e in fills] == (["4", "6", "6"] if arm == "A" else ["12", "18"])
         assert [e["price"] for e in fills] == (["100", "100", "99"] if arm == "A" else ["101", "101"])
@@ -92,8 +111,7 @@ def test_missing_book_identifies_first_affected_signal_but_does_not_block_filter
     assert not any(e["kind"] == "submit" for e in run("A", volume="21")["events"])
 
 
-def _cut(streams):
-    cut = BEGIN + 5 * HOUR + 7 * 60000
+def _cut(streams, cut=BEGIN + 5 * HOUR + 7 * 60000):
     for purpose, (series, rows) in streams.items():
         if purpose != "warmup":
             series["end"] = cut + int(purpose in ("book", "funding"))
@@ -230,6 +248,7 @@ def _crossing_second_tier(streams):
 def test_post_only_tier_crossing_ask_is_submitted_but_rejected(run: Replay) -> None:
     events = run("A")["events"]
     (rejected,) = [e for e in events if e["kind"] == "reject"]
+    assert rejected["reason"] == "post_only"
     assert (rejected["tier"], rejected["quantity"]) == (2, "10")
     assert not any(e["kind"] == "fill" and e["order_id"] == rejected["order_id"] for e in events)
 
@@ -274,3 +293,88 @@ def test_book_at_confirmation_or_after_minute_retains_all_candles(tmp_path: Path
     assert next(e["time"] for e in events if e["kind"] == "arrive") == at + 200
     minute = 302 if arm == "B" and offset == 0 else 303
     assert next(e["time"] for e in events if e["kind"] == "fill") == BEGIN + minute * 60000
+
+
+def test_contract_quantity_and_margin_limits_are_inclusive(run: Replay) -> None:
+    for budget, qty in (("101", "1"), ("35350", "350")):
+        orders = [e for e in run("B", budget=budget)["events"] if e["kind"] == "submit" and e["leg"] == "entry"]
+        assert [o["quantity"] for o in orders] == [qty]
+    events = run("B", capital="500", budget="1477.5")["events"]
+    assert any(e["kind"] == "submit" for e in events)
+
+
+@pytest.mark.parametrize("run", [_second_signal], indirect=True)
+def test_a_skipped_group_never_blocks_the_next_signal(run: Replay, tmp_path: Path) -> None:
+    for options, reason in ((dict(budget="1"), "contract_limits"), (dict(capital="1000"), "insufficient_margin")):
+        archive = tmp_path / reason
+        path = run("B", archive, **options)
+        counts = json.loads((archive / "metrics.json").read_text())["development"]["counts"]
+        assert not counts.get("group_end")
+        assert [e["reason"] for e in path["events"] if e["kind"] == "skip"] == [reason, reason]
+
+
+@pytest.mark.parametrize("run,price", [(None, "101.2"), (_mirror, "98.9")], indirect=["run"])
+def test_ioc_impact_is_adverse_and_all_liquidity_rounds_down(run: Replay, price: str) -> None:
+    events = run("B", budget="1263", participation="0.019", impact="0.001")["events"]
+    submit = next(e for e in events if e["kind"] == "submit")
+    assert submit["quantity"] == "12"
+    assert [(e["price"], e["quantity"]) for e in events if e["kind"] == "fill" and e["leg"] == "entry"] == [
+        (price, "4"),
+        (price, "7"),
+    ]
+
+
+@pytest.mark.parametrize("offset,expected", [(59800, 302), (59801, 303)])
+def test_partial_minutes_do_not_count_as_passive_crosses(tmp_path: Path, offset: int, expected: int) -> None:
+    def adjust(streams):
+        streams["book"][1][0]["available_at"] = BEGIN + 5 * HOUR + offset
+        streams["trade"][1][301]["low"] = "99.5"
+
+    events = _trial(tmp_path, adjust)("A")["events"]
+    assert next(e["time"] for e in events if e["kind"] == "fill") == BEGIN + expected * 60000
+
+
+def test_last_full_minute_counts_but_a_touch_does_not(tmp_path: Path) -> None:
+    def adjust(streams):
+        streams["book"][1][0]["available_at"] = BEGIN + 5 * HOUR
+        rows = streams["trade"][1]
+        for i in (302, 303, 304):
+            rows[i]["low"] = "100"
+        rows[419].update(low="99.5", raw_volume="20000")
+
+    events = _trial(tmp_path, adjust)("A")["events"]
+    assert next(e["time"] for e in events if e["kind"] == "fill") == BEGIN + 7 * HOUR
+
+
+@pytest.mark.parametrize("minutes", [300, 301])
+def test_confirm_or_quote_at_end_is_skipped(tmp_path: Path, minutes: int) -> None:
+    def adjust(streams):
+        end = BEGIN + minutes * 60000
+        streams["book"][1][0]["available_at"] = end
+        _cut(streams, end)
+
+    events = _trial(tmp_path, adjust)("B")["events"]
+    assert not any(e["kind"] == "submit" for e in events)
+    (skipped,) = [e for e in events if e["kind"] == "skip"]
+    assert skipped["reason"] == "end"
+    assert skipped["signal_id"] == next(e["signal_id"] for e in events if e["kind"] == "signal")
+    assert any(e["kind"] == "quote" for e in events) == (minutes == 301)
+
+
+def test_dual_touch_takes_nearest_extreme_first(tmp_path: Path) -> None:
+    def adjust(streams):
+        streams["trade"][1][305].update(high="105", low="96", raw_volume="100000")
+
+    events = _trial(tmp_path, adjust)("B")["events"]
+    exit_fill = next(e for e in events if e["kind"] == "fill" and e["leg"] == "exit")
+    assert (exit_fill["action"], exit_fill["price"]) == ("take", "104.6")
+
+
+def test_busy_signal_cannot_reprice_existing_protection(tmp_path: Path) -> None:
+    def adjust(streams):
+        _second_signal(streams)
+        streams["book"][1][-1].update(bid="110", ask="111")
+
+    path = _trial(tmp_path, adjust)("A")
+    assert path["closing"]["position"] == "16"
+    assert not any(e["kind"] == "fill" and e["leg"] == "exit" for e in path["events"])
