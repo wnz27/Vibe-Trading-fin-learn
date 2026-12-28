@@ -140,14 +140,21 @@ def _fields(event: dict, seq: int, previous: int, end: int) -> None:
     )
     if kind in ("quote", "funding", "rate", "protect", "transfer"):
         require(FIELDS[kind] <= event.keys(), "事件缺少核验字段")
-    if kind in ("signal", "filter"):
+    _values(event)
+    if kind in ("pulse", "signal", "filter"):
+        _indicators(event)
+
+
+def _indicators(event: dict) -> None:
+    if "anchor" in event:
+        require(event["anchor"] <= event["time"], "脉冲晚于信号")
+    if event["kind"] != "pulse":
         require(
-            event.get("filter_visible_at", 0) <= event["time"]
+            event.get("filter_visible_at", event["time"]) <= event["time"]
             and Decimal(event["price"]) > 0
             and Decimal(event["atr"]) >= 0,
             "信号提前或缺少指标",
         )
-    _values(event)
 
 
 def _values(event: dict) -> None:
@@ -248,7 +255,7 @@ def _order(ledger: Ledger, event: dict) -> None:
     original = order.submission
     require(all(event[k] == original[k] for k in ("signal_id", "leg", "tier", "action") if k in event), "委托关联不符")
     if kind == "arrive":
-        require(order.arrival is None, "重复委托到达记录")
+        require(order.arrival is None and order.status == "pending", "重复或已结束委托的到达记录")
         order.arrival = event["time"]
     elif kind == "update":
         _update(order, event)
@@ -316,6 +323,7 @@ def _complete(ledger: Ledger) -> None:
     for key in ledger.signals:
         entries = ledger.entries[key]
         require(entries or key in ledger.skipped, "信号缺少提交或跳过决定")
+        require(bool(entries) == (key in ledger.plans), "入场计划与提交记录不符")
         if entries:
             plan = ledger.plans[key]
             require(
