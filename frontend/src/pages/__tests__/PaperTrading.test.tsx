@@ -250,7 +250,7 @@ it("opens the account linked by the Agent without writing or selecting the first
 
 test("replays a five-minute snapshot without creating an account and audits the exact receipt", async () => {
   const receipt = { status: "ok", tool: "paper_trade", fills: [] };
-  vi.mocked(paperApi.write).mockResolvedValueOnce(receipt).mockResolvedValueOnce({ status: "ok" });
+  vi.mocked(paperApi.write).mockResolvedValueOnce(receipt).mockResolvedValueOnce({ status: "matched" });
   renderPage();
   await screen.findByText(account.id);
   fireEvent.click(screen.getByText("paper.snapshot"));
@@ -258,6 +258,7 @@ test("replays a five-minute snapshot without creating an account and audits the 
   fireEvent.change(screen.getByLabelText("paper.date"), { target: { value: "2026-12-04" } });
   fireEvent.click(screen.getAllByRole("button", {name:"paper.previewOnly"})[1]);
   fireEvent.click(await screen.findByRole("button", {name:"paper.audit"}));
+  expect(await screen.findByText(/"matched"/)).toBeVisible();
   const state = { cash: 100000, positions: [] };
   expect(paperApi.write).toHaveBeenNthCalledWith(1, {action:"simulate",simulation:{
     interval:"5m",market:"cn_a",account_state:state,orders:[],from_date:"2026-12-04",to_date:"2026-12-04",fill_model:"volume_share"
@@ -514,6 +515,8 @@ test("keeps an unavailable link unselected until the intended account is visible
   expect(paperApi.get).toHaveBeenCalledTimes(1);
   expect(paperApi.get).toHaveBeenCalledWith(target.id);
   fireEvent.click(screen.getByLabelText("paper.showHidden"));
+  expect(await screen.findByText(/Example · USD/)).toBeVisible();
+  expect(screen.getByLabelText("paper.accounts")).toHaveValue("");
   expect(screen.queryByText(target.id)).toBeNull();
   expect(paperApi.write).not.toHaveBeenCalled();
 });

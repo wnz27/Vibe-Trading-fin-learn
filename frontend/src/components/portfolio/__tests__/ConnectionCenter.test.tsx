@@ -260,7 +260,7 @@ describe("ConnectionCenter IBKR address", () => {
       expect(await screen.findByLabelText("主机")).toHaveValue("127.0.0.1");
       expect(screen.getByLabelText("端口")).toHaveValue("7497");
     } finally {
-      await i18n.changeLanguage("en");
+      await act(async () => { await i18n.changeLanguage("en"); });
     }
   });
 

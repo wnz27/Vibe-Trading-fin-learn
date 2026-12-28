@@ -147,8 +147,9 @@ describe("Layout accessibility", () => {
     fireEvent.click(screen.getByRole("link", { name: "Reports" }));
     await waitFor(() => expect(document.title).toBe("Reports · Vibe-Trading"));
   });
-  it("labels landmarks, brand, main content, and the new-chat affordance", () => {
+  it("labels landmarks, brand, main content, and the new-chat affordance", async () => {
     renderLayout();
+    await screen.findByText(sessions[0].title);
 
     expect(screen.getByRole("complementary", { name: "Vibe-Trading sidebar" })).toHaveClass("max-md:hidden");
     expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeInTheDocument();
@@ -182,7 +183,7 @@ describe("Layout accessibility", () => {
     );
   });
 
-  it("does not crash when localStorage access is blocked", () => {
+  it("does not crash when localStorage access is blocked", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Blocked", "SecurityError");
     });
@@ -191,19 +192,22 @@ describe("Layout accessibility", () => {
     });
 
     expect(() => renderLayout()).not.toThrow();
+    await screen.findByText(sessions[0].title);
   });
 
-  it("exposes all eleven language choices through a labeled picker", () => {
+  it("exposes all eleven language choices through a labeled picker", async () => {
     renderLayout();
+    await screen.findByText(sessions[0].title);
 
     const picker = screen.getByRole("combobox", { name: "Language" });
     expect(within(picker).getAllByRole("option")).toHaveLength(11);
     expect(picker).toHaveValue("en");
   });
 
-  it("synchronizes the sidebar preference from another tab", () => {
+  it("synchronizes the sidebar preference from another tab", async () => {
     window.localStorage.setItem("qa-sidebar", "expanded");
     renderLayout();
+    await screen.findByText(sessions[0].title);
     const sidebar = screen.getByRole("complementary", { name: "Vibe-Trading sidebar" });
     expect(within(sidebar).getByRole("searchbox")).toBeInTheDocument();
 

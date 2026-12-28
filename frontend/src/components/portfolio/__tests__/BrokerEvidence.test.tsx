@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import i18n from "@/i18n";
 import { BrokerEvidence } from "../BrokerEvidence";
 
@@ -388,7 +388,7 @@ it("separates minute and monthly history checks even when the daily receipt is m
   expect(minute.querySelectorAll("li time")).toHaveLength(3);
   expect(minute.querySelector("li time")).toHaveAttribute("datetime", "2026-12-14T16:06:00Z");
   expect(screen.getByText("1M").closest("div")).toHaveTextContent("未记录");
-  await i18n.changeLanguage("en");
+  await act(async () => { await i18n.changeLanguage("en"); });
 });
 
 it("requires a new choice when refresh removes the displayed profile", async () => {
@@ -445,5 +445,5 @@ it("shows a failed interval separately from old successful listing checks", asyn
   expect(screen.getByText("HTTP 502")).toBeVisible();
   expect(screen.getByText("此前通过的核验")).toBeVisible();
   expect(screen.queryByText("1M")).toBeNull();
-  await i18n.changeLanguage("en");
+  await act(async () => { await i18n.changeLanguage("en"); });
 });

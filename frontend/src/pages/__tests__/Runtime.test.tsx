@@ -182,13 +182,15 @@ describe("Runtime page", () => {
   });
 
   it("refreshes by reading live status again", async () => {
-    apiMock.getLiveStatus.mockResolvedValue(makeStatus());
+    apiMock.getLiveStatus.mockResolvedValueOnce(makeStatus())
+      .mockResolvedValueOnce(makeStatus({ global_halted: true, brokers: [] }));
 
     render(<Runtime />);
     await screen.findByText("paper");
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
+    expect(await screen.findByText("Halted")).toBeVisible();
     expect(apiMock.getLiveStatus).toHaveBeenCalledTimes(2);
   });
 

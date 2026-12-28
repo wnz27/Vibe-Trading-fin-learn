@@ -79,7 +79,7 @@ describe("Agent research project stream events", () => {
     expect(await screen.findByText("Auto")).toBeInTheDocument();
 
     // A replayed frame for the same change does not add a second line.
-    act(() => {
+    await act(async () => {
       handlers["project.attached"]({ from: null, to: "prj_1", pinned: false, reason: "save", name: "Momentum study", turn_id: "turn-1" });
     });
     expect(screen.getAllByRole("link", { name: "Saved to project Momentum study" })).toHaveLength(1);

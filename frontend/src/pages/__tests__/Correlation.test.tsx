@@ -45,13 +45,14 @@ it("retains a matrix when the regime cannot be calculated and restores it on ret
   expect(screen.getByTestId("correlation-result")).toHaveTextContent("VALID");
   expect(apiMock.getCorrelationAnalysis).toHaveBeenCalledTimes(1);
 });
-it("rejects duplicate assets and accepts Chinese delimiters", () => {
+it("rejects duplicate assets and accepts Chinese delimiters", async () => {
   apiMock.getCorrelationAnalysis.mockResolvedValue(response("OK"));
   render(<Correlation />);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "aapl，AAPL.US" } });
   expect(screen.getByRole("button", { name: "Compute" })).toBeDisabled();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "AAPL；SPY MSFT" } });
   fireEvent.click(screen.getByRole("button", { name: "Compute" }));
+  expect(await screen.findByTestId("correlation-result")).toHaveTextContent("OK");
   expect(apiMock.getCorrelationAnalysis).toHaveBeenCalledWith("AAPL,SPY,MSFT", 90, "pearson", false, expect.any(AbortSignal));
 });
 

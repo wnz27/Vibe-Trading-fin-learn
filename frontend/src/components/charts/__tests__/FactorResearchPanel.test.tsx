@@ -1,5 +1,5 @@
 import { setBarTimeMode } from "@/lib/barTime";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { FactorResearchPanel } from "../FactorResearchPanel";
 import type { FactorReportPayload, FactorResult } from "@/lib/api";
 
@@ -151,6 +151,6 @@ it("formats intraday IC and group labels without changing their keys", () => {
       expect(xAxis.axisPointer.label.formatter({ value: date })).toBe("2026-01-05 09:30 UTC-5");
     }
   } finally {
-    setBarTimeMode("local");
+    act(() => setBarTimeMode("local"));
   }
 });

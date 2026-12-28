@@ -570,6 +570,7 @@ it("adds cross-rebuttal to a new independent debate by dropping it on the card",
   const save = screen.getByRole("button", { name: "Save workflow" });
   await waitFor(() => expect(save).toBeEnabled());
   fireEvent.click(save);
+  expect(await screen.findByText("Workflow saved.")).toBeVisible();
   expect(desk.save.mock.calls[0][0].nodes.find((node: { kind: string }) => node.kind === "debate").parameters.rounds).toBe(2);
 });
 
@@ -584,6 +585,7 @@ it("lets either seat opt a saved pair out of cross-rebuttal", async () => {
   const save = screen.getByRole("button", { name: "Save workflow" });
   await waitFor(() => expect(save).toBeEnabled());
   fireEvent.click(save);
+  expect(await screen.findByText("Workflow saved.")).toBeVisible();
   expect(desk.save.mock.calls[0][0].playbook.pair_rounds).toEqual({ first: 1 });
 });
 

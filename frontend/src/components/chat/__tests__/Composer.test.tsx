@@ -118,12 +118,13 @@ describe("Composer", () => {
     }
   });
 
-  it("accepts the exact Unicode code point boundary", () => {
+  it("accepts the exact Unicode code point boundary", async () => {
     render(<Composer {...baseProps} />);
     const prompt = "📈".repeat(MAX_MESSAGE_CHARS);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: prompt } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter" });
     expect(baseProps.onSubmit).toHaveBeenCalledWith(prompt, []);
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
   });
 
   beforeAll(async () => {
@@ -143,7 +144,7 @@ describe("Composer", () => {
     vi.useRealTimers();
   });
 
-  it("does not submit Enter during composition or immediately after compositionend", () => {
+  it("does not submit Enter during composition or immediately after compositionend", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 6, 30, 12));
     render(<Composer {...baseProps} />);
@@ -159,9 +160,10 @@ describe("Composer", () => {
     expect(baseProps.onSubmit).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(81);
-    fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" }); });
     expect(baseProps.onSubmit).toHaveBeenCalledTimes(1);
     expect(baseProps.onSubmit).toHaveBeenCalledWith("你好", []);
+    expect(textarea).toHaveValue("");
   });
 
   it("inherits the page direction for hints and follows the draft while typing", async () => {
@@ -501,6 +503,8 @@ describe("chat dictation", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     expect(onSubmit).toHaveBeenCalledWith("Review the trades.", [{ filename: "orders.csv", filePath: "uploads/orders.csv" }]);
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
+    expect(screen.queryByText("orders.csv")).toBeNull();
   });
 
   it("ignores a late transcript after a session change and discards cancelled audio", async () => {

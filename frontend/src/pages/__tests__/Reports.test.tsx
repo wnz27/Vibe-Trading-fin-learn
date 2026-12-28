@@ -1,6 +1,6 @@
 import * as downloads from "@/lib/download";
 import { setBarTimeMode } from "@/lib/barTime";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { Reports } from "../Reports";
 
@@ -28,7 +28,7 @@ describe("Reports page", () => {
     Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
     Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
     vi.unstubAllGlobals();
-    setBarTimeMode("local");
+    act(() => setBarTimeMode("local"));
   });
 
   it("gives a first-time user an actionable path to create a backtest", async () => {

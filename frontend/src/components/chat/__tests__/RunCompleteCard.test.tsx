@@ -16,14 +16,14 @@ describe("RunCompleteCard", () => {
     apiMock.getRunPine.mockResolvedValue({ exists: false, content: null });
   });
 
-  it("opens every completed backtest in the research dashboard view", () => {
+  it("opens every completed backtest in the research dashboard view", async () => {
     render(
       <MemoryRouter>
         <RunCompleteCard msg={makeMessage({ type: "run_complete", runId: "strategy-run" })} />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("link", { name: /Full Report/i }))
+    expect(await screen.findByRole("link", { name: /Full Report/i }))
       .toHaveAttribute("href", "/runs/strategy-run?view=dashboard");
   });
 
@@ -37,6 +37,9 @@ describe("RunCompleteCard", () => {
     rerender(card("second"));
     expect(screen.queryByRole("button", { name: "Pine Script" })).toBeNull();
     expect(apiMock.getRunPreview).toHaveBeenLastCalledWith("second");
+    expect(await screen.findByRole("link", { name: /Full Report/i }))
+      .toHaveAttribute("href", "/runs/second?view=dashboard");
+    expect(screen.queryByRole("button", { name: "Pine Script" })).toBeNull();
   });
 
   it("does not render a dashboard link without a run id", () => {

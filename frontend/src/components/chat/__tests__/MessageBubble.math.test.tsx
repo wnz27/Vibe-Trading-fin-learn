@@ -10,8 +10,13 @@ function answer(content: string): AgentMessage {
   return { id: "msg-1", type: "answer", content, timestamp: Date.now() };
 }
 
+// These cases verify the real math pipeline; module preparation belongs
+// outside the per-assertion wait, especially when the full suite is busy.
+beforeAll(async () => { await import("../EnhancedMarkdown"); });
+
 it("navigates rendered answer headings, ignoring fences and duplicate labels", async () => {
-  const { rerender } = render(<MessageBubble msg={answer("# First\n\n~~~\n# Code\n~~~\n\n## Last")} />);
+  const { container, rerender } = render(<MessageBubble msg={answer("# First\n\n$$x$$\n\n~~~\n# Code\n~~~\n\n## Last")} />);
+  await waitFor(() => expect(container.querySelector(".katex")).not.toBeNull());
   expect(screen.queryByText(/Report sections/)).toBeNull();
   rerender(<MessageBubble msg={answer("# First\n\n~~~\n# Code\n~~~\n\n## Last\n\n### Last")} />);
   const summary = await screen.findByText("Report sections · 3");
@@ -26,10 +31,6 @@ it("navigates rendered answer headings, ignoring fences and duplicate labels", a
 });
 
 describe("MessageBubble LaTeX rendering", () => {
-  // These cases verify the real math pipeline; module preparation belongs
-  // outside the per-assertion wait, especially when the full suite is busy.
-  beforeAll(async () => { await import("../EnhancedMarkdown"); });
-
   it("renders \\(...\\) as KaTeX inline math", async () => {
     const { container } = render(
       <MessageBubble msg={answer("Sharpe: \\(\\frac{R_p - R_f}{\\sigma_p}\\)")} />,

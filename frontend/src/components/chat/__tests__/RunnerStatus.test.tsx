@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RunnerStatus } from "../RunnerStatus";
 import type { LiveBrokerStatus, LiveStatus } from "@/lib/api";
@@ -167,7 +167,7 @@ describe("RunnerStatus compact connector panel", () => {
       value: "visible",
     });
 
-    document.dispatchEvent(new Event("visibilitychange"));
+    fireEvent(document, new Event("visibilitychange"));
 
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });

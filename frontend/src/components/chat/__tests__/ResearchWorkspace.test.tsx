@@ -48,6 +48,7 @@ it("loads the saved snapshot only on demand, routes only verified tickers and dr
   view.rerender(page("b"));
   expect(screen.queryByRole("slider", { name: "Closing prices" })).toBeNull();
   view.rerender(page("a"));
+  expect(await screen.findByText("Test data")).toBeVisible();
   expect(screen.getByRole("slider", { name: "Closing prices" })).toHaveValue("0");
   fireEvent.click(button(/Ask Agent/i));
   expect(ask.mock.calls.at(-1)?.[0]).toEqual(prompt);

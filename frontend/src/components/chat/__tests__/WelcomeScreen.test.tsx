@@ -187,16 +187,18 @@ describe("WelcomeScreen", () => {
     expect(onExample).toHaveBeenCalledTimes(3);
   });
 
-  it("states the fill hint once and leaves the page's main landmark to the page", () => {
+  it("states the fill hint once and leaves the page's main landmark to the page", async () => {
     const { container } = render(<WelcomeScreen onExample={onExample} />, { wrapper: MemoryRouter });
+    await screen.findByRole("status", { busy: false });
 
     expect(screen.getAllByText(i18n.t("welcome.tasks.hint"))).toHaveLength(1);
     expect(container.querySelector("main")).toBeNull();
   });
 
-  it("does not render capability chips", () => {
+  it("does not render capability chips", async () => {
     render(<WelcomeScreen onExample={onExample} />, { wrapper: MemoryRouter });
 
+    await screen.findByRole("status", { busy: false });
     expect(screen.queryByText("Finance Skills Library")).not.toBeInTheDocument();
     expect(screen.queryByText("Swarm Agent Teams")).not.toBeInTheDocument();
     expect(screen.queryByText("Shadow Account Backtest")).not.toBeInTheDocument();

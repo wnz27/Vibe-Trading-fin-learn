@@ -141,6 +141,7 @@ describe("ModelRuntimeBar", () => {
     openModel();
     fireEvent.click(screen.getByRole("button", {name: "Use inherited model"}));
     expect(clear).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
 
