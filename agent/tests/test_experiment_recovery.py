@@ -153,6 +153,10 @@ def test_latest_run_first_and_last_events_and_exact_bars(
         assert updated["notes"][-1]["sequence"] == seq
     with pytest.raises(KeyError):
         experiment.bars("unknown", path["instrument"])
+    (experiment.root / first["run_id"] / "BTC-A" / "receipt.json").unlink()
+    with pytest.raises(Invalid, match=f"BTC-A · {first['run_id']} 原始账本或结束凭据损坏"):
+        experiment.apply_run_action("reproduce", **selected)
+    assert experiment.detail()["run_id"] == repeated["run_id"]
     for failure in (dict(gaps=["missing"]), dict(gaps=[], engine_error="mismatch")):
         monkeypatch.setattr(experiment.store, "read_market", lambda *args: failure)
         with pytest.raises(Invalid):
@@ -167,6 +171,8 @@ def test_failed_arm_retains_only_verified_paths_and_never_reproduces(
     execute = execution.run_path
 
     def partial(store, project, state, market, arm, directory):
+        if directory.name == "ETH-B":
+            raise OSError("private path")
         if arm == "B":
             raise Invalid("missing book")
         return execute(store, project, state, market, arm, directory)
@@ -175,6 +181,8 @@ def test_failed_arm_retains_only_verified_paths_and_never_reproduces(
     report = experiment.confirm(**choice)
     assert report["status"] == "incomplete" and not report["comparisons"]
     assert set(report["paths"]) == {"BTC-A", "ETH-A"}
+    assert report["progress"]["BTC-B"] == "missing book"
+    assert report["progress"]["ETH-B"] == "独立回放或回执校验失败"
     with pytest.raises(Invalid, match="完整归档"):
         experiment.apply_run_action("reproduce", **choice, run_id=report["run_id"])
 
@@ -186,6 +194,34 @@ def test_failed_arm_retains_only_verified_paths_and_never_reproduces(
         experiment.apply_run_action(
             "notes", **choice, run_id=report["run_id"], path_id="BTC-A", sequence=0, text="Review"
         )
+
+
+def test_interrupted_run_restores_only_intact_paths_and_reports_comparison_failure(
+    prepared: tuple[service.Experiment, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    experiment, choice = prepared
+    execute = execution.run_path
+
+    def interrupt(store, project, state, market, arm, directory):
+        if directory.name == "ETH-B":
+            raise KeyboardInterrupt
+        return execute(store, project, state, market, arm, directory)
+
+    def mismatch(a, b):
+        raise Invalid("两组候选信号不同")
+
+    monkeypatch.setattr(execution, "run_path", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        experiment.confirm(**choice)
+    run_id = experiment.detail()["run_id"]
+    (experiment.root / run_id / "ETH-A" / "receipt.json").unlink()
+    monkeypatch.setattr(service.metrics, "compare", mismatch)
+    restored = experiment.apply_run_action("restore", **choice, run_id=run_id)
+    assert restored["status"] == "incomplete" and not restored["comparisons"]
+    assert set(restored["paths"]) == {"BTC-A", "BTC-B"}
+    assert restored["progress"]["BTC"] == "两组候选信号不同"
+    assert restored["progress"]["ETH-A"] == "路径结束凭据或账本损坏"
+    assert restored["progress"]["ETH-B"] == "执行中断，缺少已核验回执"
 
 
 def test_publication_must_be_bound_to_the_selected_run_before_read_or_restore(

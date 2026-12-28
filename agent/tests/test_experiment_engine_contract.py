@@ -209,11 +209,12 @@ def test_timeout_closes_after_one_day_and_withdraws_settled_gain(tmp_path: Path)
 
 
 def test_ioc_rounds_up_arrival_and_guards_delay_until_next_close() -> None:
-    from types import SimpleNamespace
+    from unittest.mock import Mock
 
-    from src.experiments.v2_strategy import MinuteLatency, MINUTE, MS
+    from src.experiments.v2_strategy import Comparison, MinuteLatency, MINUTE, MS
 
-    strategy = SimpleNamespace(
+    strategy = Mock(
+        spec=Comparison,
         arm="B",
         delay=200 * MS,
         active=True,

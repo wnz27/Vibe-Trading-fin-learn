@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from src.evidence.index import Unavailable
 from src.experiments import inputs, planning
 from src.nautilus_daily.contract import Invalid
 from src.nautilus_daily.okx import DAY, DEFAULT, HOUR
@@ -18,7 +19,7 @@ PID = "demo"
 
 def markets(tmp_path: Path) -> Mock:
     store = Mock(root=tmp_path, dsn="test")
-    records = {}
+    records: dict[str, dict] = {}
     for base in ("BTC", "ETH"):
         symbol = base + "-USDT-SWAP"
         rules = dict(DEFAULT, base=base, unit=base, symbol=symbol, id=symbol + ".OKX")
@@ -74,6 +75,24 @@ def test_inventory_filters_sources_and_binds_each_approved_stream(store: Mock) -
     assert inputs.select(store, PID, choices, []) == []
     with pytest.raises(Invalid):
         inputs.select(store, PID, choices, ["BTCtrade", "BTCtrade"])
+
+
+def test_unavailable_or_unsupported_catalog_has_no_selectable_market(store: Mock) -> None:
+    store.get(PID, "BTCtrade")["identity"]["instrument"]["id"] = "SOL-USDT-SWAP.OKX"
+    assert [c["snapshot_id"] for c in planning.inventory(store, PID)] == ["ETHtrade"]
+    store.find.side_effect = Unavailable()
+    assert planning.inventory(store, PID) == []
+
+
+def test_plan_distinguishes_bad_parameters_missing_engine_and_damaged_files(store: Mock) -> None:
+    with pytest.raises(Invalid, match="参数与模板不匹配"):
+        planning.proposal(store, PID, QUESTION, parameters={})
+    with patch("src.experiments.execution.versions", side_effect=Invalid("v2 unavailable")):
+        plan = planning.proposal(store, PID, QUESTION)
+    assert plan["versions"] == {} and "v2 unavailable" in plan["issues"]
+    with patch.object(inputs.catalog, "verify_files", side_effect=OSError):
+        damaged = planning.proposal(store, PID, QUESTION, snapshots=["BTCtrade"])
+    assert "trade · BTCtrade 校验失败" in damaged["markets"][0]["gaps"]
 
 
 def test_missing_mismatched_or_damaged_versions_cannot_serve_as_inputs(store: Mock) -> None:
@@ -155,7 +174,7 @@ def test_original_filing_is_distinct_from_selected_snapshot_on_revision(store: M
 
 
 def test_source_and_question_boundaries(store: Mock) -> None:
-    for source in [dict(snapshot_id="BTCmark"), dict(snapshot_id="BTCwarmup"), dict(snapshot_id="BTCtrade", start=END)]:
+    for source in (dict(snapshot_id="BTCmark"), dict(snapshot_id="BTCwarmup"), dict(snapshot_id="BTCtrade", start=END)):
         with pytest.raises(Invalid):
             inputs.source_view(store, PID, source)
     for text in (" ", "订单号:123", "/Users/owner/private"):

@@ -27,6 +27,9 @@ def test_failed_runner_cannot_publish_versions_or_echo_private_paths(
     runner.write_text('print(\'{"error":"/private/local"}\')')
     with pytest.raises(Invalid, match="拒绝执行"):
         execution.versions()
+    runner.write_text('print(\'{"error":"行情数据缺失"}\')')
+    with pytest.raises(Invalid, match="^行情数据缺失$"):
+        execution.versions()
     monkeypatch.setenv("VIBE_EVIDENCE_V2_ROOT", ".")
     with pytest.raises(Invalid, match="缺少独立"):
         execution.versions()

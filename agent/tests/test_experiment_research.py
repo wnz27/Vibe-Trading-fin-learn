@@ -56,6 +56,11 @@ def test_only_cited_observations_can_enter_a_model_selection(project: str, monke
     assert result["selected"] == [support]
     assert any("未核实" in gap for gap in result["unknown"])
     assert v1.revision_id in explanation(result, {"BTC": {"verdict": "本批样本不支持"}})[0]
+    uncited = dict(result, selected=[dict(support, text="不可追溯")])
+    assert not explanation(uncited, {"BTC": {"verdict": "本批样本不支持"}})
+    with patch("src.experiments.research.local_selection", side_effect=TimeoutError):
+        fallback = evidence(project, [], QUESTION, [])
+    assert not fallback["selected"] and fallback["support"] == [support] and fallback["against"] == [counter]
     with patch("src.experiments.research.local_selection", return_value=[0, 1]):
         assert evidence(project, [], QUESTION, [])["selected"] == [support, counter]
     for invalid in [[2], [999], ["外部事实"], [True], None]:
@@ -118,6 +123,8 @@ def test_news_correction_has_its_own_availability_and_project_grant(
         [],
     )
     markets = [dict(instrument=DEFAULT["id"], start=start, end=end)]
+    unrelated = evidence(project, [], QUESTION, [dict(markets[0], instrument="ETH-USDT-SWAP.OKX")])
+    assert not unrelated["support"] and not unrelated["against"]
     # A damaged publication must not hide later accessible evidence.
     news = store.find(project, kind="news")
     broken = dict(news[0], id="0" * 64)
@@ -151,7 +158,7 @@ def test_only_local_model_may_rank_scrubbed_text(project: str, monkeypatch: pyte
         data_as_of="2026-01-02",
     )
     calls = []
-    reply = {"content": '{"selected":[0]}'}
+    reply: dict[str, object] = {"content": '{"selected":[0]}'}
     metadata: dict = dict(model_info={"general.architecture": "qwen"}, details={"format": "gguf"})
 
     def respond(self, request, **kwargs):

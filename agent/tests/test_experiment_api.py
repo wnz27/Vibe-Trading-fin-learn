@@ -29,6 +29,8 @@ def test_question_records_both_sides_but_missing_data_never_approves(
 ) -> None:
     monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
     client, pid, url = project
+    unavailable = client.post(url, json={"question": QUESTION, "snapshot_id": "a" * 64})
+    assert unavailable.status_code == 503 and unavailable.json()["detail"] == "Evidence index unavailable"
     projects = get_store()
     citations = []
     for text in ("同额成交时，三档挂单手续费较低。", "价格未回到第二档，主动单成交更多。"):
@@ -40,7 +42,8 @@ def test_question_records_both_sides_but_missing_data_never_approves(
     assert response.status_code == 200, response.text
     draft = response.json()
     assert draft["status"] == "draft" and not draft.get("strategy")
-    assert projects.get_idea(draft["idea_id"]).kind == "hypothesis"
+    idea = projects.get_idea(draft["idea_id"])
+    assert idea and idea.kind == "hypothesis"
     evidence = draft["plan"]["evidence"]
     assert [evidence[side][0]["note_id"] for side in ("support", "against")] == citations
     assert evidence["unknown"] and draft["plan"]["issues"]
@@ -97,6 +100,7 @@ def test_source_keeps_exact_eth_revision_and_blocks_incomplete_pair(
         review_links=[],
         session_id="source",
     )
+    assert note.filed_reference
     store.register_research(pid, note.filed_reference, btc, [], END)
     draft = client.post(
         url,
@@ -185,6 +189,7 @@ def test_frozen_run_archives_repeats_and_reproduces_from_original(project: Proje
     assert run["comparisons"]["BTC"]["paired"]["B"]["fees"] == "1.212"
     assert client.post(base + "/confirm", json=approved).json()["run_id"] == run["run_id"]
     report = get_store().get_revision(run["report_revision"])
+    assert report is not None
     assert report.verification_status == "unverified" and report.content == run["report"]
     selected = dict(choice, run_id=run["run_id"])
     # Simulate loss of the final local acknowledgement after PostgreSQL committed.

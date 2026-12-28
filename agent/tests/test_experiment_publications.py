@@ -83,6 +83,7 @@ def test_generated_fingerprint_round_trips_through_plan_note(tmp_path, monkeypat
     draft = service.create(pid, question="三档挂单成本？")
     assert draft["fingerprint"] == value
     note = projects.get_revision(draft["plan_revision"])
+    assert note is not None
     assert note.content.replace("·", "").endswith(value)
 
 
@@ -106,6 +107,7 @@ def test_generated_report_references_do_not_relax_note_checks(field, tmp_path, m
     report.publish(store, state, run, result)
     links = store.register_experiment.call_args.args[1]
     note = projects.get_revision(links["report_revision"])
+    assert note is not None
     assert note.run_id == run["run_id"] and links["freeze_id"] == state["freeze_id"]
     assert value[:32] in note.content.replace("·", "")
     state["plan"]["question"] = value
