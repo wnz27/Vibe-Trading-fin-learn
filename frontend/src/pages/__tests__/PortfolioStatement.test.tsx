@@ -1,5 +1,7 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense, use, useState } from "react";
+import { flushSync } from "react-dom";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { JournalAttribution } from "@/components/portfolio/JournalAttribution";
 import { request, personalApi } from "@/lib/api";
@@ -13,6 +15,10 @@ vi.mock("@/components/charts/MiniEquityChart", () => ({
 
 function openJournal(version?: string) {
   render(<JournalAttribution version={version} />);
+  expandJournal();
+}
+
+function expandJournal() {
   const panel = screen.getByText("Journal attribution").closest("details")!;
   panel.open = true;
   fireEvent(panel, new Event("toggle"));
@@ -521,9 +527,7 @@ it("only loads a journal on expansion and hides period controls until a single j
   vi.mocked(request).mockReset().mockReturnValueOnce(report.promise);
   render(<JournalAttribution />);
   expect(list).not.toHaveBeenCalled();
-  const panel = screen.getByText("Journal attribution").closest("details")!;
-  panel.open = true;
-  fireEvent(panel, new Event("toggle"));
+  expandJournal();
   expect(await screen.findByLabelText("Journal file")).toHaveValue(sample.version);
   expect(screen.queryByText("Combine journals", { selector: "summary" })).toBeNull();
   expect(screen.queryByLabelText("Start date")).toBeNull();
@@ -577,9 +581,7 @@ it.each(["failure", "empty result"])("ignores a late journal list %s after Stric
   const list = vi.mocked(personalApi.list).mockReset().mockReturnValueOnce(previous.promise).mockResolvedValueOnce([journal]);
   vi.mocked(request).mockReset().mockReturnValueOnce(oldPeriod.promise).mockResolvedValueOnce(sample);
   render(<StrictMode><JournalAttribution /></StrictMode>);
-  const panel = screen.getByText("Journal attribution").closest("details")!;
-  panel.open = true;
-  fireEvent(panel, new Event("toggle"));
+  expandJournal();
   expect(await screen.findByLabelText("Start date")).toHaveValue(sample.start);
   expect(list).toHaveBeenCalledTimes(2);
   await act(async () => {
@@ -590,4 +592,56 @@ it.each(["failure", "empty result"])("ignores a late journal list %s after Stric
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByLabelText("Journal file")).toHaveValue(sample.version);
   expect(screen.getByLabelText("Start date")).toHaveValue(sample.start);
+});
+
+// A synchronous page transition can suspend the form between click capture and the button handler.
+async function openInterruptibleStatement() {
+  const resume = Promise.withResolvers<void>();
+  vi.mocked(request).mockReset().mockResolvedValueOnce({ ...sample, curve: [{ date: sample.end }] });
+
+  function Page() {
+    const [loading, setLoading] = useState(false);
+    if (loading) use(resume.promise);
+    return <div onClickCapture={event => {
+      if (event.target instanceof HTMLButtonElement) flushSync(() => setLoading(true));
+    }}>
+      <JournalAttribution version={sample.version} />
+    </div>;
+  }
+
+  render(<Suspense fallback={<p>Loading page</p>}><Page /></Suspense>);
+  expandJournal();
+  const draft = await screen.findByLabelText("Statement");
+  draft.closest("details")!.open = true;
+  fireEvent.change(draft, { target: { value: "fees,7" } });
+
+  return async (name: RegExp) => {
+    const button = screen.getByRole("button", { name });
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByText("Loading page")).toBeVisible();
+    await act(async () => resume.resolve());
+    expect(screen.getByLabelText("Statement")).toHaveValue("fees,7");
+    expect(request).toHaveBeenCalledTimes(1);
+  };
+}
+
+it("clears a suspended file picker on return to manual entry and allows the same CSV again", async () => {
+  const user = userEvent.setup();
+  const interrupt = await openInterruptibleStatement();
+  const picker = screen.getByLabelText(/Preview a statement CSV/);
+  const csv = new File(["fees,0"], "statement.csv");
+  await user.upload(picker, csv);
+  expect(await screen.findByDisplayValue("fees,0")).toBeVisible();
+  expect(picker).not.toHaveValue("");
+  await interrupt(/Return to manual entry/);
+  expect(picker).toHaveValue("");
+  await user.upload(picker, csv);
+  expect(await screen.findByDisplayValue("fees,0")).toBeVisible();
+});
+
+it("ignores a row insertion while the form is suspended and allows a retry", async () => {
+  const interrupt = await openInterruptibleStatement();
+  await interrupt(/Add blank rows/);
+  fireEvent.click(screen.getByRole("button", { name: /Add blank rows/ }));
+  expect(screen.getByLabelText("Statement")).toHaveValue("fees,7\ndaily,2026-12-10,,\n");
 });

@@ -160,7 +160,6 @@ async function decodeStatement(file: File) {
 }
 
 function useStatementFile(reset: () => void) {
-  const picker = useRef<HTMLInputElement>(null);
   const [text, setText] = useState<string>();
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -169,10 +168,7 @@ function useStatementFile(reset: () => void) {
     reset();
     setError(false);
     setText(undefined);
-    if (!file) {
-      if (picker.current) picker.current.value = "";
-      return;
-    }
+    if (!file) return;
     setLoading(true);
     try {
       setText(await decodeStatement(file));
@@ -183,7 +179,7 @@ function useStatementFile(reset: () => void) {
     }
   }
 
-  return { picker, read, text, error, loading, active: loading || error || text !== undefined };
+  return { read, text, error, loading, active: loading || error || text !== undefined };
 }
 
 function StatementFile({ file, busy }: { file: ReturnType<typeof useStatementFile>; busy: boolean }) {
@@ -192,7 +188,9 @@ function StatementFile({ file, busy }: { file: ReturnType<typeof useStatementFil
     <div className="flex flex-wrap items-center gap-2">
       <label className="grid gap-1">
         {t("portfolio.attribution.statementFile")}
-        <input ref={file.picker} type="file" accept=".csv,text/csv" disabled={busy} className={input}
+        {/* Suspense can detach the input during a click. Clear it on return to manual mode. */}
+        <input type="file" accept=".csv,text/csv" disabled={busy} className={input}
+          ref={picker => { if (picker && !file.active) picker.value = ""; }}
           onChange={event => void file.read(event.currentTarget.files?.[0])} />
       </label>
       {file.active && <button type="button" disabled={busy}
