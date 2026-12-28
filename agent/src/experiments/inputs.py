@@ -77,14 +77,15 @@ def _quality(store: EvidenceStore, data: dict, item: dict) -> list[str]:
 def _contract_gaps(inst: dict, start: int, end: int) -> list[str]:
     try:
         check_swap(inst)
+        limits = [Decimal(inst[k]) for k in ("price_step", "size_step", "min_size", "max_size", "multiplier")]
         require(
             inst["version"]
-            and all(Decimal(inst[k]) > 0 for k in ("price_step", "size_step", "min_size", "max_size", "multiplier"))
+            and all(value.is_finite() and value > 0 for value in limits)
             and Decimal(inst["min_size"]) <= Decimal(inst["max_size"])
             and inst.get("valid_from", 0) <= start < end <= inst.get("valid_until", end),
             "合约规则无效",
         )
-    except (KeyError, InvalidOperation, Invalid):
+    except (KeyError, TypeError, InvalidOperation, Invalid):
         return [f"合约规则缺失或无效 · {start}–{end}"]
     return []
 
