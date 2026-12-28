@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -210,7 +211,9 @@ def plan_d1(worktree, cases, maximum):
     if worktree is not None:
         return read_plan(verify_d1_worktree(worktree))
     packed = subprocess.run(
-        ["git", "--no-lazy-fetch", "archive", REVISION, *ARCHIVE_PATHS],
+        ["git", "archive", REVISION, *ARCHIVE_PATHS],
+        # Older Git lacks --no-lazy-fetch. Deny all transports even if it ignores the environment flag.
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
         cwd=Path(__file__).resolve().parents[4], capture_output=True, check=False,
     )
     if packed.returncode:

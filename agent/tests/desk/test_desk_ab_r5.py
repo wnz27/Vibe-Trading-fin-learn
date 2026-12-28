@@ -236,6 +236,14 @@ def test_d2_recovery_persists_progress_without_replaying(experiment, monkeypatch
         assert seen and set(seen) == {run_id}
 
 
+def test_d1_dry_run_requires_the_pinned_archive(monkeypatch):
+    from evals.desk_ab.archive import d1 as legacy
+
+    monkeypatch.setattr(legacy, "REVISION", "0" * 40)
+    with pytest.raises(ValueError, match="D1 dry-run requires the local archive"):
+        legacy.plan_d1(None, [], 600_000)
+
+
 @pytest.fixture
 def d1_archive(tmp_path, monkeypatch):
     import io
