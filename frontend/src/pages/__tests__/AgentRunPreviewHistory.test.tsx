@@ -82,10 +82,13 @@ describe("Agent history run previews", () => {
     HTMLElement.prototype.scrollIntoView = scroll;
     try {
       renderAgentAt("jump-history");
-      const jump = await screen.findByRole("button", { name: i18n.t("turn.jumpToPrompt") });
+      const jump = await screen.findByLabelText(i18n.t("turn.jumpToPrompt"), { selector: "button" });
+      expect(jump).toBeVisible();
       expect(screen.queryByText("Question 0")).toBeNull();
       fireEvent.click(jump);
-      fireEvent.click(screen.getByRole("button", { name: "1 Question 0" }));
+      const first = screen.getByLabelText("1 Question 0", { selector: "button" });
+      expect(first).toBeVisible();
+      fireEvent.click(first);
       expect(screen.getByText("Question 0").closest("[data-msg-idx]")).toHaveFocus();
       expect(scroll).toHaveBeenCalled();
     } finally {
