@@ -482,6 +482,21 @@ def test_cancel_between_status_snapshot_and_running_transition_is_not_lost(store
     assert value["state"] == "paused" and value["cancel"] and not fetched
 
 
+def test_overlapping_status_reads_leave_the_next_writer_able_to_lock(store):
+    import sqlite3
+
+    with store.snapshot() as reader:
+        assert reader.execute("SELECT retention FROM settings").fetchone()[0] == 30
+        assert store.settings()["retention_days"] == 30
+        with store.transaction() as writer:
+            writer.execute("UPDATE settings SET retention=17")
+            assert reader.execute("SELECT retention FROM settings").fetchone()[0] == 30
+            reader.rollback()  # Release the shared lock before the writer commits.
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.execute("UPDATE settings SET retention=1")
+    assert store.settings()["retention_days"] == 17
+
+
 def test_status_and_storage_read_committed_snapshot_while_writer_holds_lock(store):
     job = store.create(**spec())["id"]
     locked, release = threading.Event(), threading.Event()

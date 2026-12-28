@@ -125,9 +125,12 @@ class HistoryStore:
     @contextmanager
     def snapshot(self):
         """Read a committed catalog snapshot without taking the mutation lock."""
-        db = sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True, timeout=self.lock_timeout)
+        # A Unix SQLite writer may reuse a closed reader's descriptor while another
+        # reader still holds a lock. Enforce read-only SQL without a read-only fd.
+        db = sqlite3.connect(self.db_path.as_uri() + "?mode=rw", uri=True, timeout=self.lock_timeout)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             yield db
         finally:
