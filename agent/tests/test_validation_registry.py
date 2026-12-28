@@ -118,8 +118,6 @@ def test_invalid_legacy_split_cannot_prove_availability(tmp_path: Path, split: i
     day = DAY * 1_000_000
     (tmp_path / f"oos-{100 * day}.lock").write_text("old")
     (tmp_path / "old").mkdir()
-    (tmp_path / "old/run.json").write_text(
-        json.dumps(dict(run_id="old", start=100 * day, split=split, end=555 * day))
-    )
+    (tmp_path / "old/run.json").write_text(json.dumps(dict(run_id="old", start=100 * day, split=split, end=555 * day)))
     with pytest.raises(Invalid, match="旧版登记区间"):
         Registry(tmp_path).reserve(request("new", 900))

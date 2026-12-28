@@ -2,6 +2,9 @@
 
 from decimal import Decimal
 
+import pytest
+
+from src.nautilus_daily.contract import Invalid
 from src.validations import metrics
 
 MIN = 60_000
@@ -11,6 +14,7 @@ DAY = 24 * 60 * MIN
 def test_repeated_peaks_first_trough_and_slowest_drawdown_are_separate() -> None:
     points = ["80", "100", "100", "98", "96", "96", "101", "90"]
     risk = metrics.drawdowns(0, "100", [dict(time=i * MIN, wealth=v) for i, v in enumerate(points, 1)])
+    assert len(risk["drawdowns"]) == 3
     assert risk["max_drawdown_pct"] == "20"
     assert risk["deepest"] == dict(
         peak_time=0,
@@ -162,6 +166,7 @@ def test_final_exact_recovery_unrecovered_and_censored_at_cutoff() -> None:
     assert result["verdicts"] == {"BTC": "pass"}
     (row,) = result["rows"]
     assert row["pairs"] == row["A"]["closed"] == row["B"]["closed"] == 2
+    assert row["margin_pp"] == "5"
     assert (row["A"]["return_pct"], row["B"]["return_pct"], row["cash_pct"], row["excess_pp"]) == ("10", "4", "0", "6")
     assert row["A"]["deepest"] == dict(
         peak_time=DAY - 3 * MIN,
@@ -256,6 +261,7 @@ def test_two_of_three_and_degradation_threshold_keep_exact_denominator() -> None
         "pass",
     ]
     original = next(c for c in result["checks"]["BTC"] if c.get("scenario") == "original")
+    assert original["worst_window"] == "w2"
     assert (original["value"], original["total"], original["unknown"], original["status"]) == (2, 3, 0, "pass")
     cases[0]["scenarios"]["combined"]["BTC-A"] = path("A", ["100", "100.99"])
     result = metrics.evaluate(cases, RULES, "rolling")
@@ -344,7 +350,8 @@ def test_positions_marked_at_midnight_count_as_open_even_when_exit_submitted() -
     assert (day["BTC"]["weight_pct"], day["ETH"]["weight_pct"]) == ("55", "45")
 
 
-def test_daily_returns_use_prior_close_within_window_and_no_double_settlement() -> None:
+@pytest.mark.parametrize("capital", [100, 11, 10])
+def test_daily_returns_use_prior_close_within_window_and_no_double_settlement(capital: int) -> None:
     paths = {}
     for base, first, last in (("BTC", "110", "121"), ("ETH", "90", "99")):
         for arm in "AB":
@@ -370,10 +377,20 @@ def test_daily_returns_use_prior_close_within_window_and_no_double_settlement() 
                 )
             p["closing"].update(gross="0", wealth=last, position="1", floating=p["minutes"][-1]["floating"])
             p["end"] = 2 * DAY
+            p["capital"] = str(capital)
+            for point in [*p["minutes"], p["closing"]]:
+                point["wealth"] = str(Decimal(point["wealth"]) + capital - 100)
             paths[base + "-" + arm] = p
     window = dict(id="final", start=paths["BTC-A"]["start"], end=2 * DAY, regimes={}, scenarios={"original": paths})
     result = metrics.evaluate([window], RULES, "final")
+    if capital == 10:
+        assert result["portfolio"]["common_days"] == 1
+        assert result["portfolio"]["missing_days"] == ["1970-01-02"]
+        return
     day1, day2 = result["portfolio"]["days"]
+    if capital == 11:
+        assert day2["ETH"]["return_pct"] == "900"
+        return
     assert (day1["date"], day2["date"]) == ("1970-01-01", "1970-01-02")
     assert day2["BTC"]["return_pct"] == day2["ETH"]["return_pct"] == "10"
     assert (day2["BTC"]["pnl"], day2["ETH"]["pnl"]) == ("11", "9")
@@ -392,7 +409,95 @@ def test_neighbor_improvements_never_replace_original_and_unknown_is_not_degrada
     assert rows["original"]["A"]["return_pct"] == "3"
     assert rows["volume_low"]["drop_pp"] == "-4"
     assert rows["volume_high"]["performance"] == "insufficient"
+    assert rows["volume_high"]["signals_delta"] == -1
     assert (rows["volume_high"]["pairs_delta"], rows["volume_high"]["closed_delta"]) == (-2, -2)
     variants["volume_high"]["BTC-A"] = path("A", ["100", "100"])
     variants["volume_high"]["BTC-B"] = path("B", ["100", "100"])
     assert metrics.evaluate(cases, RULES, "rolling")["verdicts"]["BTC"] == "fail"
+
+
+def test_recovery_keeps_prior_timeout_and_measures_last_unfinished_excursion() -> None:
+    for trail, status, value, delta in [
+        (["100", "105", "99", "105", "103"], "insufficient", 1, "-2"),
+        (["100", "105", "99", "100", "101", "105", "103"], "fail", 4, "1"),
+    ]:
+        row = final(trail)["rows"][0]
+        check = next(c for c in row["checks"] if c["metric"] == "A 恢复时长")
+        assert (check["status"], check["value"], check["delta"]) == (status, value, delta)
+        assert "已等待 1 分钟" in check["reason"]
+
+
+def test_stress_drawdown_difference_uses_both_peaks_and_the_signed_margin() -> None:
+    for original, stress, increase in [("90", "80", "10"), ("90", "100", "-10"), ("100", "80", "20")]:
+        cases = rolling()
+        scenarios = cases[0]["scenarios"]
+        scenarios["original"]["BTC-A"] = path("A", [original, "103"])
+        scenarios["fees"]["BTC-A"] = path("A", [stress, "102"])
+        result = metrics.evaluate(cases, RULES, "rolling")
+        row = next(r for r in result["rows"] if (r["base"], r["window"], r["scenario"]) == ("BTC", "w1", "fees"))
+        assert row["drawdown_increase_pp"] == increase
+        assert row["margin_pp"] == ("0" if increase == "20" else "1")
+
+
+def test_final_thresholds_and_single_regime_are_independent_sample_gaps() -> None:
+    assert final(["100", "105"], dict(RULES, final_min_pairs=3))["verdicts"]["BTC"] == "insufficient"
+    windows = rolling()
+    for window in windows:
+        window["regimes"]["BTC"] = "up"
+    report = metrics.evaluate(windows, RULES, "rolling")
+    checks = {c["metric"]: c for c in report["checks"]["BTC"]}
+    assert checks["市场环境"]["status"] == "insufficient"
+    assert checks["上涨"]["value"] == 3
+
+
+def test_invalid_stages_and_empty_or_multiple_holdouts_are_not_scoreable() -> None:
+    windows = rolling()
+    for stage, data in [("bad", windows), ("rolling", []), ("final", windows), ("final", [])]:
+        with pytest.raises(Invalid):
+            metrics.evaluate(data, RULES, stage)
+    windows[0]["scenarios"]["original"].clear()
+    with pytest.raises(Invalid):
+        metrics.evaluate(windows[:1], RULES, "final")
+
+
+@pytest.mark.parametrize("defect", ["start", "end", "halted"])
+def test_rejects_mismatched_window_and_non_boolean_risk_state(defect: str) -> None:
+    case = rolling()[0]
+    if defect == "halted":
+        case["scenarios"]["original"]["BTC-B"]["halted"] = 0
+    else:
+        case[defect] += MIN
+    row = metrics.evaluate([case], RULES, "final")["rows"][0]
+    assert row["verdict"] == "invalid" and "缺口" in row["reason"]
+
+
+def test_zero_returns_are_not_joint_losses_and_equal_worst_days_keep_the_first() -> None:
+    cases = rolling()
+    for day, (btc, eth) in enumerate([("99", "100"), ("100", "99"), ("101", "101")], 1):
+        for base, close in (("BTC", btc), ("ETH", eth)):
+            cases[day - 1]["scenarios"]["original"][base + "-A"] = path("A", ["100", close], day, base)
+    result = metrics.evaluate(cases, RULES, "rolling")["portfolio"]
+    assert result["loss_days"] == 0
+    assert result["worst_day"] == dict(date="1970-01-01", BTC="-1", ETH="0")
+    assert result["correlation"] == "0.5"
+
+
+def test_nonzero_mean_returns_and_repeating_constant_series() -> None:
+    cases = rolling()
+    for day, window in enumerate(cases, 1):
+        window["scenarios"]["original"]["ETH-A"] = path("A", ["100", str(100 + day)], day, "ETH")
+    # BTC returns 3, 1, 2 and ETH returns 1, 2, 3 both have mean 2.
+    assert metrics.evaluate(cases, RULES, "rolling")["portfolio"]["correlation"] == "-0.5"
+
+    for day, window in enumerate(cases, 1):
+        for side in "AB":
+            leg = path(side, ["100", "102"], day, "ETH")
+            leg["capital"] = "23"
+            for point in [*leg["minutes"], leg["closing"]]:
+                point["wealth"] = str(Decimal(point["wealth"]) - 77)
+            for paths in window["scenarios"].values():
+                paths["ETH-" + side] = leg
+    # Each day is exactly 2/23. Rounding an intermediate sum must never create variance.
+    portfolio = metrics.evaluate(cases, RULES, "rolling")["portfolio"]
+    assert portfolio["common_days"] == 3
+    assert portfolio["correlation"] is None and "恒定" in portfolio["reason"]
