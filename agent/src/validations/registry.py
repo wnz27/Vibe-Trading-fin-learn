@@ -8,10 +8,13 @@ from src.nautilus_daily.okx import DAY
 from src.projects.files import locked, write_atomic
 from src.projects.store import canonical_json, now_iso
 
+DEFAULT_LIBRARY = Path.home() / "local_data" / "zk_n_data"
+WARMUP = 90 * DAY
+
 
 def library() -> Path:
     root = os.getenv("NAUTILUS_PATH")
-    return (Path(root) if root else Path.home() / "local_data" / "zk_n_data").resolve() / "runs" / "perp"
+    return (Path(root) if root else DEFAULT_LIBRARY).resolve() / "runs" / "perp"
 
 
 def overlaps(a: dict, b: dict) -> bool:
@@ -42,6 +45,20 @@ class Registry:
 
     def lookup(self, run_id: str) -> dict | None:
         return self._read().get(run_id)
+
+    def project_end(self, project: str) -> int:
+        """Include spent days across every validation id, even after publication failure."""
+        return max(
+            (w["end"] for e in self._read().values() if e["project_id"] == project for w in e["windows"]), default=0
+        )
+
+    def require_history(self, batch: dict, warmup: dict) -> None:
+        """Never spend a new batch while its warmup is still restricted."""
+        for prior in self._read().values():
+            if set(prior["roster"]).isdisjoint(batch["roster"]):
+                continue
+            for reserved in prior["windows"][len(prior["access"]) :]:
+                require(not overlaps(warmup, reserved), "预热需等待较早的计分窗按原用途启用")
 
     def opened(self, base: str, choice: dict) -> bool:
         """Warmup cannot disclose any score day that remains sealed for this instrument."""
@@ -80,7 +97,7 @@ class Registry:
                 for used in prior["windows"]:
                     start = used["start"]
                     if any(a["window"] == used["id"] for a in prior["access"]):
-                        start -= 90 * DAY
+                        start -= WARMUP
                     require(not overlaps(window, dict(used, start=start)), "计分日与既往使用区间冲突")
 
     def check(self, batch: dict) -> None:
@@ -105,12 +122,8 @@ class Registry:
             index = len(entry["access"])
             require(index < len(entry["windows"]) and entry["windows"][index]["id"] == window_id, "未授权或重复启用")
             end = entry["windows"][index]["start"]
-            warmup = dict(start=end - 90 * DAY, end=end)
-            for prior in entries.values():
-                if set(prior["roster"]).isdisjoint(entry["roster"]):
-                    continue
-                for reserved in prior["windows"][len(prior["access"]) :]:
-                    require(not overlaps(warmup, reserved), "预热需等待较早的计分窗按原用途启用")
+            warmup = dict(start=end - WARMUP, end=end)
+            self.require_history(entry, warmup)
             access = dict(window=window_id, opened_at=now_iso(), warmup=warmup)
             entry["access"].append(access)
             self._write(entries)

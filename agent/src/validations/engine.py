@@ -55,7 +55,7 @@ def fingerprint() -> str:
     return digest({"adapter": _sha(Path(__file__)), "runner": _sha(RUNNER)})
 
 
-def proof(inputs, parameters, arm, versions, binding, cutoff) -> dict:
+def proof(inputs: dict, parameters: dict, arm: str, versions: dict, binding: dict, cutoff: int | None) -> dict:
     """Freeze both the input identities and the intended engine reads."""
     return dict(
         validator=fingerprint(),

@@ -48,6 +48,16 @@ it("starts from the specified P3 report and leaves missing criteria unapproved",
   expect(writes).toEqual([[url, source]]);
 });
 
+it.each([
+  ["原实验存在未解决的复现差异", "原实验存在未解决的复现差异"],
+  ["broker statement for Alice", "Unable to verify this version"],
+])("shows only review diagnostics after a conflict (%s)", async (detail, expected) => {
+  server(() => Response.json({ detail }, { status: 409 }));
+  render(<Validations project={project} source={source} />);
+  fireEvent.click(screen.getByRole("button", { name: "Start validation" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+});
+
 const criteria = {
   development_end: "1970-01-01", basis: "No other sample", observation_days: 2, regime_pct: "0.05",
   regimes: { up: 1, down: 1, flat: 0 }, cutoff_minutes: 300,

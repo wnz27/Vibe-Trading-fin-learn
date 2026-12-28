@@ -35,7 +35,14 @@ def freeze(directory: Path, market: tuple) -> dict:
 
 
 def replay(
-    folder: Path, inputs: dict, arm: str, *, params=None, scenario="original", cutoff=None, stage="rolling"
+    folder: Path,
+    inputs: dict,
+    arm: str,
+    *,
+    params: dict | None = None,
+    scenario: str = "original",
+    cutoff: int | None = None,
+    stage: str = "rolling",
 ) -> dict:
     versions = v2_runner.installed_versions()
     params = params or v2_template.DEFAULTS
@@ -106,6 +113,24 @@ def test_native_prefix_and_immutable_receipt(tmp_path: Path) -> None:
     (folder / "prefix" / "events.jsonl").write_text("")
     with pytest.raises(ValueError, match="校验"):
         engine.verify(folder, inputs, v2_template.DEFAULTS, versions, binding, **args)
+
+
+def test_prefix_locates_first_difference_when_a_quote_is_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inputs = freeze(tmp_path, validation_market.market("BTC", 1))
+    start = validation_market.start(1)
+    truncate = validation._truncate
+
+    def lose_quote(tape, cutoff):
+        prefix = truncate(tape, cutoff)
+        prefix.quotes.clear()
+        return prefix
+
+    monkeypatch.setattr(validation, "_truncate", lose_quote)
+    result = replay(tmp_path / "changed", inputs, "A", cutoff=start + 303 * 60000)
+    diff = result["prefix"]
+    assert diff["path_id"] == "BTC-A" and diff["event"] and diff["field"]
+    assert start + 300 * 60000 <= diff["time"] <= start + 301 * 60000
+    assert diff["original"] != diff["replay"]
 
 
 def test_failed_execution_cannot_reopen_inputs_or_replace_authorization(tmp_path: Path) -> None:

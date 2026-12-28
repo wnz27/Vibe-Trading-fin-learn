@@ -278,6 +278,7 @@ Vibe-Trading turns finance questions into research reports, runnable backtests a
 | Explore options and correlations | Open `/options` for multi-leg payoffs and Greeks, or `/correlation` for market regimes. |
 | Coordinate or repeat research | Run a [Desk team](guides/research.md#desk-workflows) or schedule a brief in `/scheduled`. |
 | Compare two entry rules offline | In a project, open [Offline experiments](wiki/docs/offline-experiments.md) to compare three passive orders with one market order on frozen OKX BTC and ETH data. Approve the plan, inspect fills in Vela and reproduce the run with the same inputs. Requires PostgreSQL and a separate NautilusTrader v2 installation. |
+| Validate a frozen strategy | In a project's offline experiment report, select **Start validation** to test on sealed data. Open [Strategy review](wiki/docs/strategy-validation.md) in the project to revisit results. Registration counts as the final holdout's single use, even if the run stops early. Passing qualifies that version for independent simulation only. |
 | Keep research in a project | Open `/projects` to see the ideas, dated notes and runs a research question has collected across sessions, compare note revisions and export them as JSON or Markdown. A Web or CLI chat joins the project its first save goes to; attach or detach it from the Web chat or with `vibe-trading project attach`. [Research projects](guides/research.md#research-projects) |
 
 For image attachments, `analyze_image` accepts browser handles such as

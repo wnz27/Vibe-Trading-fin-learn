@@ -4,7 +4,7 @@ from src.evidence.store import EvidenceStore
 from src.experiments import inputs, planning
 from src.nautilus_daily.contract import digest, parse_record, require
 from src.nautilus_daily.okx import DAY
-from .registry import Registry, library, overlaps
+from .registry import Registry, WARMUP, library, overlaps
 
 BASES = ("BTC", "ETH")
 
@@ -43,6 +43,19 @@ class Vault:
         records = self.store.find(self.project, kind="sealed")
         return sorted(map(_choice, records), key=lambda item: item["start"])
 
+    def lineage(self, snapshot_id: str) -> set[str]:
+        """Follow corrections only through manifests still granted to this project."""
+        versions: set[str] = set()
+        for store in (self.public, self.store):
+            key = snapshot_id
+            while key and key not in versions:
+                records = store.find(self.project, key=key)
+                if not records:
+                    break
+                versions.add(key)
+                key = records[0]["identity"]["revision"].get("previous")
+        return versions
+
     def markets(self, choice: dict) -> dict:
         record = self.store.get(self.project, choice["id"])
         require(record["kind"] == "sealed" and _choice(record) == choice and record["links"]["origin"], "封存凭据不符")
@@ -55,23 +68,31 @@ class Vault:
         records = self.public.find(self.project, kind="catalog")
         return last_day(
             max(
-                (
-                    r["identity"]["series"]["end"]
-                    for r in records
-                    if r["identity"]["instrument"]["id"] in {f"{b}-USDT-SWAP.OKX" for b in BASES}
+                self.registry.project_end(self.project),
+                max(
+                    (
+                        r["identity"]["series"]["end"]
+                        for r in records
+                        if r["identity"]["instrument"]["id"] in {f"{b}-USDT-SWAP.OKX" for b in BASES}
+                    ),
+                    default=0,
                 ),
-                default=0,
             )
         )
 
-    def _warmup(self, batch: dict, choice: dict) -> None:
+    def _warmup(self, batch: dict, choice: dict, *, planned: bool = False) -> None:
         start = choice["start"]
-        warmup = dict(start=start - 90 * DAY, end=start)
+        warmup = dict(start=start - WARMUP, end=start)
+        self.registry.require_history(batch, warmup)
         for path in (self.store.root / "objects").glob("*/manifest.json"):
             record = parse_record(path.read_bytes())
             if record["kind"] != "sealed":
                 continue
             other = _choice(record)
+            if planned and any(
+                w["start"] <= other["start"] and other["end"] <= w["end"] <= start for w in batch["windows"]
+            ):
+                continue
             if overlaps(warmup, other):
                 require(
                     all(self.registry.opened(base, other) for base in batch["roster"]), "预热与尚未启用的封存区间冲突"
@@ -108,7 +129,11 @@ class Vault:
     def reserve(self, batch: dict) -> dict:
         # The P2 writer lock covers the last exposure/grant check and the entire file claim.
         with self.public.transaction(write=True):
+            if batch["stage"] == "rolling":
+                require(batch["development_end"] >= self.development_end(), "已暴露区间变更，请新建修订")
             self.check(batch)
+            for choice in batch["windows"]:
+                self._warmup(batch, choice, planned=True)
             return self.registry.reserve(batch)
 
     def open_window(self, batch: dict, choice: dict) -> dict:

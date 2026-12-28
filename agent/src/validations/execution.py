@@ -107,8 +107,8 @@ def evaluate(root: Path, vault: Vault, state: dict, stage: str, *, execute: bool
     return metrics.evaluate(windows, criteria, stage)
 
 
-def replay(root: Path, vault: Vault, state: dict, window: str, scenario: str, base: str) -> dict:
-    stage = "final" if state["holdout"] and window == state["holdout"]["id"] else "rolling"
+def replay(root: Path, vault: Vault, state: dict, stage: str, window: str, scenario: str, base: str) -> dict:
+    """Return only verified candles and sanitized events from the published run."""
     run = state.get("runs", {}).get(stage)
     require(run and run.get("receipt") and base in run["roster"], "未发布或未授权的路径")
     registered(vault, run)

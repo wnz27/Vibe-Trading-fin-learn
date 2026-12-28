@@ -1,5 +1,13 @@
 import type { Period, Selection } from "./evidence";
 
+// Only publish diagnostics with a known-safe path or snapshot reference.
+export const experimentDiagnostics = [
+  /^(?:BTC|ETH)-[AB] · run_[a-f0-9]{32} 原始账本或结束凭据损坏$/,
+  /^(?:BTC|ETH)-USDT-SWAP\.OKX A\/B · (?:trade|mark|book|funding|warmup) · [a-f0-9]{64} 缺失、损坏或已撤权$/,
+  /^A\/B · 原版 (?:template|strategy|runner) [a-f0-9]{64} 缺失或损坏$/,
+  /^(?:A\/B · 原版策略参数变化或缺失|引擎、依赖、模板或分析版本变更，需新修订|方案已变更，请重新核对|请仅提交脱敏的研究文本)$/,
+];
+
 export const instruments = ["BTC-USDT-SWAP.OKX", "ETH-USDT-SWAP.OKX"];
 export type Source = Selection & { filed_reference: string; origin: string };
 export type Snapshot = Period & { instrument: string; snapshot_id: string };

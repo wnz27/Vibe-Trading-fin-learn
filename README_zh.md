@@ -268,6 +268,7 @@
 | 汇总账户或比较配置 | 在 `/portfolio` 查看持仓和调整建议。[券商支持](#券商支持一览) |
 | 分析期权或相关性 | 在 `/options` 查看多腿损益和希腊字母，在 `/correlation` 观察市场状态。 |
 | 组织或定时运行研究 | 运行 [Desk 团队](guides/research.md#desk-workflows)，或在 `/scheduled` 安排简报。 |
+| 验证冻结策略 | 在项目的离线对照实验报告中点击「发起验证」，用封存数据检验策略。回到项目页打开[策略评审](wiki/docs/strategy-validation.md)可查看结果。最终留出区间只能使用一次，登记即算使用，中断也不能重跑。通过的策略版本仅获得独立模拟资格。 |
 | 把研究放进项目 | 打开 `/projects`，查看一个研究问题跨会话积累的想法、带日期的笔记和运行，比较笔记修订，并导出为 JSON 或 Markdown。Web 和 CLI 对话会归入首次保存所写入的项目；也可在 Web 对话中或用 `vibe-trading project attach` 关联或解除关联。[研究项目](guides/research.md#research-projects) |
 
 ## ⚡ 快速示例

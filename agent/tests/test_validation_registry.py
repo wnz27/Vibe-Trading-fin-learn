@@ -10,7 +10,9 @@ from src.nautilus_daily.okx import DAY
 from src.validations.registry import Registry
 
 
-def request(key: str, day: int, *, stage="final", bases=("BTC", "ETH"), days=120):
+def request(
+    key: str, day: int, *, stage: str = "final", bases: tuple[str, ...] = ("BTC", "ETH"), days: int = 120
+) -> dict:
     return dict(
         project_id=key,
         run_id="run_" + key,
@@ -22,7 +24,7 @@ def request(key: str, day: int, *, stage="final", bases=("BTC", "ETH"), days=120
 
 
 @pytest.mark.parametrize("shift,stage", [(1, "final"), (119, "final"), (119, "rolling")])
-def test_overlapping_batches_never_partially_claim_or_read(tmp_path: Path, shift: int, stage: str):
+def test_overlapping_batches_never_partially_claim_or_read(tmp_path: Path, shift: int, stage: str) -> None:
     def claim(batch):
         try:
             return Registry(tmp_path).reserve(batch)
@@ -45,7 +47,7 @@ def test_overlapping_batches_never_partially_claim_or_read(tmp_path: Path, shift
     assert registry.lookup(entry["run_id"]) == entry
 
 
-def test_adjacent_requires_prior_open_and_history_not_reusable(tmp_path):
+def test_adjacent_requires_prior_open_and_history_not_reusable(tmp_path: Path) -> None:
     registry = Registry(tmp_path)
     first = request("old", 500)
     next_batch = request("new", 620)
@@ -62,7 +64,7 @@ def test_adjacent_requires_prior_open_and_history_not_reusable(tmp_path):
         registry.reserve(request("earlier", 410, days=1))
 
 
-def test_legacy_reservation_requires_receipt_and_actual_interval(tmp_path):
+def test_legacy_reservation_requires_receipt_and_actual_interval(tmp_path: Path) -> None:
     import json
 
     registry = Registry(tmp_path)

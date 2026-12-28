@@ -1,5 +1,7 @@
 """Owner decisions at the project boundary, with real P3 and sealed P2 archives."""
 
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -12,9 +14,11 @@ from src.validations.vault import Vault
 from . import experiment_market, validation_market
 from .validation_acceptance import CRITERIA
 
+Study = tuple[TestClient, str, dict, Vault]
+
 
 @pytest.fixture
-def study(tmp_path, monkeypatch):
+def study(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Study:
     monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path))
     monkeypatch.setenv("NAUTILUS_PATH", str(tmp_path / "executor"))
     if not (evidence_settings()[1] and v2_paths()[0]):
@@ -36,7 +40,7 @@ def study(tmp_path, monkeypatch):
     return client, url + "/validations", source, Vault(store, pid)
 
 
-def test_only_exact_intact_unverified_p3_can_initiate_and_owner_approves(study):
+def test_only_exact_intact_unverified_p3_can_initiate_and_owner_approves(study: Study) -> None:
     client, url, source, vault = study
     assert client.post(url, json=dict(source, report_revision="wrong")).status_code == 409
     draft = client.post(url, json=source).json()
@@ -63,7 +67,7 @@ def test_only_exact_intact_unverified_p3_can_initiate_and_owner_approves(study):
     assert blocked.status_code == 409 and "账本" in blocked.text
 
 
-def prepare(study):
+def prepare(study: Study) -> tuple[str, dict]:
     client, url, source, vault = study
     draft = client.post(url, json=source).json()
     path = url + "/" + draft["validation_id"]
@@ -82,7 +86,29 @@ def prepare(study):
     return path, edit
 
 
-def test_cutoff_conflicts_and_revisions_are_rejected_before_access(study):
+def test_scoring_starts_only_after_the_last_tuning_day() -> None:
+    from datetime import date
+
+    from src.experiments.v2_template import DEFAULTS
+    from src.nautilus_daily.okx import DAY
+    from src.validations.planning import issues
+
+    def window(day: str) -> dict:
+        start = (date.fromisoformat(day) - date(1970, 1, 1)).days * DAY
+        return dict(start=start, end=start + DAY)
+
+    source = dict(development_end="2026-05-31", parameters=DEFAULTS)
+    rules = dict(CRITERIA, development_end="2026-06-30", basis="六月底调参")
+    for day in ("2026-04-01", "2026-06-30", "2026-07-01"):
+        windows = [window(day), window("2026-07-02"), window("2026-07-03")]
+        gaps = issues(rules, windows, window("2026-07-04"), source, source["development_end"])
+        if day == "2026-07-01":
+            assert not gaps
+        else:
+            assert len(gaps) == 1 and "第 1 窗" in gaps[0]
+
+
+def test_cutoff_conflicts_and_revisions_are_rejected_before_access(study: Study) -> None:
     client, _, _, vault = study
     path, edit = prepare(study)
     bad = dict(CRITERIA, development_end="2026-04-03")
@@ -106,6 +132,16 @@ def test_cutoff_conflicts_and_revisions_are_rejected_before_access(study):
         json=dict(edit, revision=3, fingerprint=early["fingerprint"], criteria=dict(bad, development_end="2026-04-02")),
     ).json()
     assert not ok["issues"] and not vault.registry.file.exists()
+    experiments = path.split("/validations/")[0] + "/experiments"
+    choices = client.get(experiments).json()["choices"]
+    for window in (ok["windows"][0], ok["holdout"]):
+        hidden = next(i["snapshot_id"] for i in vault.markets(window)["BTC"]["inputs"] if i["purpose"] == "trade")
+        assert hidden not in str(choices) and hidden not in str(ok)
+        attempt = client.post(experiments, json=dict(question="开发样本", snapshots=[hidden]))
+        assert attempt.status_code == 409
+        replay = dict(revision=ok["revision"], window=window["id"], scenario="original", base="BTC")
+        assert client.get(path + "/replay", params=replay).status_code == 409
+    assert not vault.registry.file.exists()
     assert (
         client.post(
             path + "/confirm", json=dict(revision=3, fingerprint=early["fingerprint"], confirm=True)
@@ -115,7 +151,10 @@ def test_cutoff_conflicts_and_revisions_are_rejected_before_access(study):
     assert client.get(path + "?revision=2").json() == missing
 
 
-def test_real_rolling_and_one_final_with_latest_admission(study, monkeypatch):
+@pytest.mark.parametrize("revoke_suspended", [False, True])
+def test_real_rolling_and_one_final_with_latest_admission(
+    study: Study, monkeypatch: pytest.MonkeyPatch, revoke_suspended: bool
+) -> None:
     client, url, source, vault = study
     path, edit = prepare(study)
     ready = client.post(path + "/revise", json=edit).json()
@@ -154,6 +193,8 @@ def test_real_rolling_and_one_final_with_latest_admission(study, monkeypatch):
     assert list(report["qualifications"]) == ["BTC"]
     check = dict(revision=2, receipt=report["receipt"], **report["identities"]["BTC"])
     assert client.post(path + "/check", json=check).json()["allowed"]
+    other = get_store().create_project("Other").project_id
+    assert not client.post(path.replace(vault.project, other) + "/check", json=check).json()["allowed"]
     for field, value in (("path_id", "BTC-B"), ("parameters_hash", "f" * 64), ("receipt", "f" * 64)):
         assert not client.post(path + "/check", json=check | {field: value}).json()["allowed"]
 
@@ -163,8 +204,22 @@ def test_real_rolling_and_one_final_with_latest_admission(study, monkeypatch):
     def allowed():
         return client.post(path + "/check", json=check).json()["allowed"]
 
-    assert change("suspend").status_code == 200 and not allowed()
     folder = vault.public.root / "validations" / vault.project / report["validation_id"]
+    current = folder / "qualifications" / report["receipt"]
+    offline = current.rename(current.with_suffix(".offline"))
+    assert not allowed()
+    offline.rename(current)
+    if revoke_suspended:
+        inputs = vault.markets(report["holdout"])["BTC"]["inputs"]
+        vault.store.revoke(vault.project, next(i["snapshot_id"] for i in inputs if i["purpose"] == "trade"))
+        assert not allowed()
+    assert change("suspend").status_code == 200 and not allowed()
+    if revoke_suspended:
+        assert change("revoke").status_code == 200 and not allowed()
+        assert change("resume").status_code == 409
+        assert client.post(path + "/restore", json=selection).json()["qualifications"]["BTC"]["status"] == "revoked"
+        assert not allowed()
+        return
     ledger = next((folder / report["stages"]["final"]["run_id"]).rglob("events.jsonl"))
     moved = ledger.rename(ledger.with_suffix(".offline"))
     assert change("resume").status_code == 409
@@ -186,10 +241,12 @@ def test_real_rolling_and_one_final_with_latest_admission(study, monkeypatch):
     assert client.post(path + "/final", json=lock).json()["qualifications"] == restored["qualifications"]
 
 
-def test_interrupted_execution_consumes_interval_without_qualification(study, monkeypatch):
+def test_interrupted_execution_consumes_interval_without_qualification(
+    study: Study, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import subprocess
 
-    client, _, _, vault = study
+    client, url, _, vault = study
     path, edit = prepare(study)
     ready = client.post(path + "/revise", json=edit).json()
     approve = dict(revision=2, fingerprint=ready["fingerprint"], confirm=True)
@@ -209,3 +266,71 @@ def test_interrupted_execution_consumes_interval_without_qualification(study, mo
     assert client.post(path + "/confirm", json=approve).json() == response
     assert client.post(path + "/restore", json={k: approve[k] for k in ("revision", "fingerprint")}).json() == response
     assert "final" not in response["stages"]
+    original = next(
+        i["snapshot_id"] for i in vault.markets(ready["windows"][0])["BTC"]["inputs"] if i["purpose"] == "trade"
+    )
+    instrument, streams = validation_market.market("BTC", 1)
+    _, series, bars = streams[0]
+    bars[-1].update(high="102", available_at=series["end"] + 1)
+    corrected = vault.store.publish_market(
+        vault.project, instrument, series, bars, previous=original, reason="更正最高价"
+    )
+    matches = client.get(url, params={"snapshot_id": corrected}).json()["validations"]
+    assert [r["report_revision"] for r in matches] == [response["report_revision"]]
+    vault.store.revoke(vault.project, corrected)
+    assert not client.get(url, params={"snapshot_id": corrected}).json()["validations"]
+
+
+def test_wait_before_claim_and_recover_registration_after_crash(study: Study, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unavailable warmup must not spend a batch. A committed claim survives a lost local write."""
+    import os
+    from src.nautilus_daily.okx import DAY
+
+    client, url, source, vault = study
+    path, edit = prepare(study)
+    ready = client.post(path + "/revise", json=edit).json()
+    key = ready["validation_id"]
+    selection = dict(revision=2, fingerprint=ready["fingerprint"])
+    approve = dict(selection, confirm=True)
+    first = ready["windows"][0]["start"]
+    earlier = dict(
+        project_id="other",
+        run_id="prior",
+        stage="final",
+        roster=["BTC"],
+        fingerprint="prior",
+        windows=[dict(id="before", start=first - DAY, end=first)],
+    )
+    vault.registry.reserve(earlier)
+    waiting = client.post(path + "/confirm", json=approve)
+    assert waiting.status_code == 409 and "预热" in waiting.text
+    assert client.get(path).json()["status"] == "draft"
+    vault.registry.open_window(earlier, "before")
+
+    replace = os.replace
+
+    def interrupt(before, after, *args, **kwargs):
+        if str(after).endswith(key + "/2.json"):
+            raise OSError("lost local write after claim")
+        return replace(before, after, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        assert client.post(path + "/confirm", json=approve).status_code == 409
+    interrupted = client.get(path).json()
+    run = interrupted["stages"]["rolling"]
+    assert not run["access"] and interrupted["status"] == "running"
+    assert client.post(path + "/confirm", json=approve).json() == interrupted
+    report = client.post(path + "/restore", json=selection).json()
+    assert report["status"] == "failed" and report["stages"]["rolling"]["run_id"] == run["run_id"]
+    assert not vault.registry.lookup(run["run_id"])["access"]
+    assert client.post(url, json=source).json()["exposure_end"] > ready["exposure_end"]
+    vault.public.revoke(vault.project, report["receipt"])
+    assert client.get(path + "?revision=2").status_code == 409
+    assert client.post(path + "/confirm", json=approve).status_code == 409
+    assert not any(row["validation_id"] == key for row in client.get(url).json()["validations"] if row["revision"] == 2)
+    amended = client.post(
+        path + "/revise", json=edit | selection | dict(criteria=dict(CRITERIA, maker_bps="2"), reason="修改压力费用")
+    ).json()
+    assert amended["revision"] == 3 and amended["issues"] and "approval" not in amended
+    assert client.post(path + "/confirm", json=approve).status_code == 409

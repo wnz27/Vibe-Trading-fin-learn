@@ -5,6 +5,7 @@ import { ClipboardCheck, X } from "lucide-react";
 import { useDialogFocus } from "@/components/command/useDialogFocus";
 import { ApiError, request } from "@/lib/api";
 import { errorText } from "@/lib/projects";
+import { experimentDiagnostics } from "@/lib/experiments";
 import { span, utc } from "@/lib/evidence";
 import type { Detail, Origin, Summary, ValidationIndex } from "@/lib/validations";
 import { ValidationDecision } from "./ValidationDecision";
@@ -15,9 +16,14 @@ import "@/i18n/validations";
 const button = "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50";
 const keyOf = (item: Summary) => item.validation_id + "/" + item.revision;
 
+const diagnostics = [
+  ...experimentDiagnostics,
+  /^区间已暴露 · [0-9]+–[0-9]+$/,
+  /^(?:原|评审|登记|旧版|计分|已|预热|验证|标准|名单|封存|合约|缺少|不允许|请|无|该|引擎|资格|尚无)[\u4e00-\u9fff，、]{1,80}$/,
+];
+
 function diagnostic(error: unknown, fallback: string) {
-  if (error instanceof ApiError && error.status === 409 && error.message.length <= 300 &&
-      !/[/\\@]|account[_ -]?id|order[_ -]?id|api[_ -]?key|token|secret/i.test(error.message.replace("A/B", ""))) return error.message;
+  if (error instanceof ApiError && error.status === 409 && diagnostics.some(rule => rule.test(error.message))) return error.message;
   return errorText(error, fallback);
 }
 

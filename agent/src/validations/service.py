@@ -1,7 +1,5 @@
 """Immutable review revisions and explicit, project-scoped owner decisions."""
 
-from uuid import uuid4
-
 from src.config.evidence import evidence_settings
 from src.evidence.store import EvidenceStore
 from src.evidence.index import Unavailable
@@ -14,7 +12,31 @@ from . import execution, planning, publication
 from .vault import Vault, BASES
 
 
+def _run_id(state: dict, stage: str) -> str:
+    return "run_" + digest(dict(fingerprint=state["fingerprint"], stage=stage))[:32]
+
+
+def _attach(state: dict, entry: dict) -> dict:
+    stage = entry["stage"]
+    batch = {k: v for k, v in entry.items() if k not in ("access", "registered_at")}
+    require(
+        entry["fingerprint"] == state["fingerprint"]
+        and entry["project_id"] == state["project_id"]
+        and entry["validation_id"] == state["validation_id"]
+        and entry["revision"] == state["revision"]
+        and entry["run_id"] == _run_id(state, stage),
+        "登记身份不符",
+    )
+    run = dict(entry, batch=batch, registration=digest(dict(entry, access=[])), seals={})
+    state.setdefault("runs", {})[stage] = run
+    state["approval" if stage == "rolling" else "final_approval"] = entry["approval"]
+    state["status"] = "running"
+    return run
+
+
 class Validation:
+    """One immutable sequence of protocols, with separate mutable eligibility decisions."""
+
     def __init__(self, project: str, key: str):
         current = get_store().get_project(project)
         if not current or current.status != "active":
@@ -44,6 +66,12 @@ class Validation:
             and state["revision"] == revision,
             "评审修订已损坏",
         )
+        # A crash can leave the durable claim one write ahead of the project file.
+        if state["status"] in ("draft", "waiting"):
+            stage = "rolling" if state["status"] == "draft" else "final"
+            entry = self.vault.registry.lookup(_run_id(state, stage))
+            if entry:
+                _attach(state, entry)
         return state
 
     def _selected(self, revision: int, fingerprint: str, *, current=True) -> dict:
@@ -54,6 +82,7 @@ class Validation:
     def _append(
         self, origin: dict, revision: int, floor: str, criteria: dict, windows: list, holdout: dict | None, reason: str
     ) -> dict:
+        floor = max(floor, self.vault.development_end())
         plan = dict(
             **origin,
             project_id=self.project,
@@ -67,7 +96,6 @@ class Validation:
             holdout=holdout,
             exposure_end=floor,
         )
-        plan["exposure_end"] = floor = max(floor, self.vault.development_end())
         issues = planning.issues(criteria, windows, holdout, origin["source"], floor)
         if not issues:
             try:
@@ -111,6 +139,9 @@ class Validation:
             )
 
     def _view(self, state: dict) -> dict:
+        for stage, run in state.get("runs", {}).items():
+            if run.get("receipt"):
+                publication.verify(self.vault, state, stage)
         view = {k: v for k, v in state.items() if k not in ("rules", "runs")}
         fields = ("run_id", "registered_at", "access", "receipt", "report_revision")
         view["stages"] = {
@@ -123,11 +154,7 @@ class Validation:
         return view
 
     def detail(self, revision: int | None = None) -> dict:
-        state = self._read(revision)
-        for stage, run in state.get("runs", {}).items():
-            if run.get("receipt"):
-                publication.verify(self.vault, state, stage)
-        return self._view(state)
+        return self._view(self._read(revision))
 
     def listing(self, snapshot_id: str | None) -> dict:
         rows = []
@@ -135,13 +162,19 @@ class Validation:
         if snapshot_id:
             matches = {
                 (i["links"]["validation_id"], i["links"]["revision"])
-                for i in self.store.find(self.project, kind="validation", link={"snapshots": [snapshot_id]})
+                for version in self.vault.lineage(snapshot_id)
+                for i in self.store.find(self.project, kind="validation", link={"snapshots": [version]})
             }
         for path in self.root.parent.glob("val_*/[0-9]*.json"):
             key, rev = path.parent.name, int(path.stem)
             if matches is not None and (key, rev) not in matches:
                 continue
             state = Validation(self.project, key)._read(rev)
+            if any(
+                run.get("receipt") and not self.store.find(self.project, kind="validation", key=run["receipt"])
+                for run in state.get("runs", {}).values()
+            ):
+                continue
             fields = (
                 "validation_id",
                 "revision",
@@ -159,17 +192,18 @@ class Validation:
         return dict(validations=sorted(rows, key=lambda r: r["created_at"], reverse=True), choices=self.vault.choices())
 
     def confirm(self, revision: int, fingerprint: str) -> dict:
+        """Spend the rolling windows once. Repeated approvals only read the original run."""
         with locked(self.lock):
             state = self._selected(revision, fingerprint)
             if "approval" in state:
                 return self._view(state)
             require(state["status"] == "draft" and not state["issues"], "请补全评审条件")
             planning.validate_origin(state)
-            require(state["criteria"]["development_end"] >= self.vault.development_end(), "已暴露区间变更，请新建修订")
             self._preflight([*state["windows"], state["holdout"]], state["rules"])
             return self._execute(state, "rolling", list(BASES), state["windows"])
 
     def final(self, revision: int, fingerprint: str, roster: list, lock_id: str) -> dict:
+        """Lock the exact passing set. Reservation consumes the holdout before its first read."""
         with locked(self.lock):
             state = self._selected(revision, fingerprint)
             require(
@@ -200,17 +234,14 @@ class Validation:
             validation_id=self.key,
             revision=state["revision"],
             stage=stage,
-            run_id="run_" + uuid4().hex,
+            run_id=_run_id(state, stage),
             roster=roster,
             windows=windows,
+            development_end=state["criteria"]["development_end"],
             approval=approval,
             fingerprint=state["fingerprint"],
         )
-        entry = self.vault.reserve(batch)
-        run = dict(entry, batch=batch, registration=digest(entry), seals={})
-        state.setdefault("runs", {})[stage] = run
-        state["approval" if stage == "rolling" else "final_approval"] = approval
-        state["status"] = "running"
+        run = _attach(state, self.vault.reserve(batch))
         self._save(state)
         try:
             state[stage] = execution.evaluate(self.root, self.vault, state, stage, execute=True)
@@ -257,7 +288,7 @@ class Validation:
         stage = "final" if state["holdout"] and state["holdout"]["id"] == window else "rolling"
         require(state.get("runs", {}).get(stage, {}).get("receipt"), "未发布该阶段")
         publication.verify(self.vault, state, stage)
-        return execution.replay(self.root, self.vault, state, window, scenario, base)
+        return execution.replay(self.root, self.vault, state, stage, window, scenario, base)
 
     def action(self, revision: int, fingerprint: str, action: str, text: str = "") -> dict:
         with locked(self.lock):

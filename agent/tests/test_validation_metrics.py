@@ -8,7 +8,7 @@ MIN = 60_000
 DAY = 24 * 60 * MIN
 
 
-def test_repeated_peaks_first_trough_and_slowest_drawdown_are_separate():
+def test_repeated_peaks_first_trough_and_slowest_drawdown_are_separate() -> None:
     points = ["80", "100", "100", "98", "96", "96", "101", "90"]
     risk = metrics.drawdowns(0, "100", [dict(time=i * MIN, wealth=v) for i, v in enumerate(points, 1)])
     assert risk["max_drawdown_pct"] == "20"
@@ -56,7 +56,7 @@ RULES = dict(
 )
 
 
-def path(arm, values, day=1, base="BTC", status="closed"):
+def path(arm: str, values: list[str], day: int = 1, base: str = "BTC", status: str = "closed") -> dict:
     """Two round trips, first breaks even. Each buys one at 100 with no fees."""
     end = DAY * day
     start = end - (len(values) + 6) * MIN
@@ -148,7 +148,7 @@ def path(arm, values, day=1, base="BTC", status="closed"):
     )
 
 
-def final(values, rules=RULES, status="closed"):
+def final(values: list[str], rules: dict = RULES, status: str = "closed") -> dict:
     a = path("A", values, status=status)
     b = path("B", ["100"] * (len(values) - 1) + ["104" if status == "closed" else "100"], status=status)
     window = dict(
@@ -157,7 +157,7 @@ def final(values, rules=RULES, status="closed"):
     return metrics.evaluate([window], rules, "final")
 
 
-def test_final_exact_recovery_unrecovered_and_censored_at_cutoff():
+def test_final_exact_recovery_unrecovered_and_censored_at_cutoff() -> None:
     result = final(["100", "110", "88", "99", "110"])
     assert result["verdicts"] == {"BTC": "pass"}
     (row,) = result["rows"]
@@ -183,7 +183,7 @@ def test_final_exact_recovery_unrecovered_and_censored_at_cutoff():
     assert final(["100", "110", "88", "99", "109.99", "110"])["verdicts"] == {"BTC": "fail"}
 
 
-def test_all_rejections_remain_paired_but_skip_and_downgrade_do_not_count():
+def test_all_rejections_remain_paired_but_skip_and_downgrade_do_not_count() -> None:
     result = final(["100", "100"], status="reject")
     assert result["verdicts"] == {"BTC": "insufficient"}
     (row,) = result["rows"]
@@ -203,7 +203,7 @@ def test_all_rejections_remain_paired_but_skip_and_downgrade_do_not_count():
                 assert row[arm]["fill_rate"] is row[arm]["completion"] is row[arm]["fee_per_10000"] is None
 
 
-def test_missing_ledger_evidence_invalidates_batch_and_preserves_gap():
+def test_missing_ledger_evidence_invalidates_batch_and_preserves_gap() -> None:
     for defect in ("minutes", "events", "received"):
         a, b = (path(arm, ["100", "110"]) for arm in "AB")
         if defect == "received":
@@ -221,7 +221,7 @@ def test_missing_ledger_evidence_invalidates_batch_and_preserves_gap():
         assert "A" not in result["rows"][0]
 
 
-def rolling():
+def rolling() -> list[dict]:
     cases = []
     for day, (a, b, regime) in enumerate((("103", "101", "up"), ("101", "102", "down"), ("102", "101", "flat")), 1):
         paths = {
@@ -244,7 +244,7 @@ def rolling():
     return cases
 
 
-def test_two_of_three_and_degradation_threshold_keep_exact_denominator():
+def test_two_of_three_and_degradation_threshold_keep_exact_denominator() -> None:
     cases = rolling()
     cases[0]["scenarios"]["combined"]["BTC-A"] = path("A", ["100", "101"])
     result = metrics.evaluate(cases, RULES, "rolling")
@@ -266,7 +266,7 @@ def test_two_of_three_and_degradation_threshold_keep_exact_denominator():
     assert metrics.evaluate(cases, dict(RULES, scenario_windows=2), "rolling")["verdicts"]["BTC"] == "pass"
 
 
-def test_independent_minima_unknown_window_counts_and_mandatory_risk_limits():
+def test_independent_minima_unknown_window_counts_and_mandatory_risk_limits() -> None:
     cases = rolling()
     for side in "AB":
         cases[1]["scenarios"]["original"][f"BTC-{side}"] = path(side, ["100", "100"], 2, status="skip")
@@ -285,7 +285,7 @@ def test_independent_minima_unknown_window_counts_and_mandatory_risk_limits():
     assert metrics.evaluate(cases, RULES, "rolling")["verdicts"] == {"BTC": "invalid", "ETH": "invalid"}
 
 
-def test_portfolio_observes_original_candidates_only_and_resets_equity_for_each_window():
+def test_portfolio_observes_original_candidates_only_and_resets_equity_for_each_window() -> None:
     cases = rolling()
     for day, (btc, eth) in enumerate((("101", "102"), ("99", "98"), ("102", "104")), 1):
         original = cases[day - 1]["scenarios"]["original"]
@@ -314,7 +314,7 @@ def test_portfolio_observes_original_candidates_only_and_resets_equity_for_each_
     assert absent["missing_days"] == ["1970-01-01"] and absent["correlation"] is None
 
 
-def test_exact_excess_uses_wealth_difference_before_division():
+def test_exact_excess_uses_wealth_difference_before_division() -> None:
     paths = {"BTC-A": path("A", ["100", "103.1"]), "BTC-B": path("B", ["100", "100.1"])}
     for arm in paths.values():
         arm["capital"] = "300"
@@ -326,7 +326,7 @@ def test_exact_excess_uses_wealth_difference_before_division():
     assert result["verdicts"] == {"BTC": "pass"}
 
 
-def test_positions_marked_at_midnight_count_as_open_even_when_exit_submitted():
+def test_positions_marked_at_midnight_count_as_open_even_when_exit_submitted() -> None:
     paths = {}
     for base, mark in (("BTC", "110"), ("ETH", "90")):
         a = path("A", ["100", mark], base=base)
@@ -344,7 +344,7 @@ def test_positions_marked_at_midnight_count_as_open_even_when_exit_submitted():
     assert (day["BTC"]["weight_pct"], day["ETH"]["weight_pct"]) == ("55", "45")
 
 
-def test_daily_returns_use_prior_close_within_window_and_no_double_settlement():
+def test_daily_returns_use_prior_close_within_window_and_no_double_settlement() -> None:
     paths = {}
     for base, first, last in (("BTC", "110", "121"), ("ETH", "90", "99")):
         for arm in "AB":
@@ -380,7 +380,7 @@ def test_daily_returns_use_prior_close_within_window_and_no_double_settlement():
     assert result["rows"][0]["A"]["return_pct"] == "21"
 
 
-def test_neighbor_improvements_never_replace_original_and_unknown_is_not_degradation():
+def test_neighbor_improvements_never_replace_original_and_unknown_is_not_degradation() -> None:
     cases = rolling()
     variants = cases[0]["scenarios"]
     variants["volume_low"]["BTC-A"] = path("A", ["100", "107"])
