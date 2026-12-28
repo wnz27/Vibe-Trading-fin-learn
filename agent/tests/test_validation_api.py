@@ -208,6 +208,12 @@ def test_real_rolling_and_one_final_with_latest_admission(
     current = folder / "qualifications" / report["receipt"]
     offline = current.rename(current.with_suffix(".offline"))
     assert not allowed()
+    history = client.get(path)
+    assert history.status_code == 200
+    assert history.json()["qualifications"] == {"BTC": {"status": "unknown", "history": []}}
+    assert history.json()["final"] == report["final"]
+    assert history.json()["report_revision"] == report["report_revision"]
+    assert change("suspend").status_code == 409 and not current.exists()
     offline.rename(current)
     if revoke_suspended:
         inputs = vault.markets(report["holdout"])["BTC"]["inputs"]

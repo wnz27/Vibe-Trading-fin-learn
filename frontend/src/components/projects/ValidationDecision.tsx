@@ -8,14 +8,41 @@ type Props = { detail: Detail; url: string; write: (action: string, body: object
 const button = "rounded-md border px-3 py-1.5 hover:bg-muted disabled:opacity-50";
 const field = "min-w-0 flex-1 rounded-md border bg-background p-2";
 
+function QualificationActions({ base, action, submit }: {
+  base: Base; action: "suspend" | "resume"; submit: (next: string, reason: string) => void;
+}) {
+  const { t } = useTranslation("validations");
+  const [reason, setReason] = useState("");
+  const [withdrawing, withdraw] = useState(false);
+  const change = (next: string) => submit(next, reason.trim());
+  return <div className="flex flex-wrap gap-2">
+    <input className={field} required maxLength={200} aria-label={base + " · " + t("decisionReason")}
+      placeholder={t("decisionReason")} value={reason} onChange={event => setReason(event.target.value)} />
+    {withdrawing ? <>
+      <button className={button} onClick={() => withdraw(false)}>{t("cancel")}</button>
+      <button className={button + " text-warning"} disabled={!reason.trim()} onClick={() => change("revoke")}>{t("permanent")}</button>
+    </> : <>
+      <button className={button} disabled={!reason.trim()} onClick={() => change(action)}>{t(action)}</button>
+      <button className={button} disabled={!reason.trim()} onClick={() => withdraw(true)}>{t("revoke")}</button>
+    </>}
+  </div>;
+}
+
+function checkedAdmission(value: Admission, review: Detail) {
+  if (typeof value.allowed !== "boolean" || typeof value.reason !== "string" || typeof value.status !== "string") {
+    throw new Error("Invalid admission");
+  }
+  if (value.allowed && (value.status !== "active" || !value.report_revision || value.report_revision !== review.report_revision)) {
+    throw new Error("Mismatched admission");
+  }
+  return value;
+}
+
 function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
   const { t } = useTranslation("validations");
   const qualification = detail.qualifications[base];
   const [verifying, verify] = useState(false);
   const [answer, setAnswer] = useState<{ review: Detail; value: Admission }>();
-  const [reason, setReason] = useState("");
-  const [withdrawing, withdraw] = useState(false);
-  const action = qualification?.status === "active" ? "suspend" : "resume";
   const result = answer?.review === detail && answer.value;
 
   async function check() {
@@ -26,10 +53,7 @@ function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
       const value = await request<Admission>(url + "/check", {
         method: "POST", cache: "no-store", body: JSON.stringify({ revision, receipt, ...identities[base] }),
       });
-      if (value.allowed && (value.status !== "active" || !value.report_revision || value.report_revision !== detail.report_revision)) {
-        throw new Error("Mismatched admission");
-      }
-      setAnswer({ review: detail, value });
+      setAnswer({ review: detail, value: checkedAdmission(value, detail) });
     } catch {
       setAnswer({ review: detail, value: { allowed: false, status: "", reason: t("failure") } });
     } finally {
@@ -37,9 +61,9 @@ function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
     }
   }
 
-  function change(next: string) {
+  function change(next: string, reason: string) {
     setAnswer(undefined);
-    write("qualification", { base, action: next, reason: reason.trim() });
+    write("qualification", { base, action: next, reason });
   }
 
   return <fieldset disabled={verifying} className="min-w-0 space-y-2 rounded-md border p-3">
@@ -51,17 +75,8 @@ function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
       {t(result.allowed ? "allow" : "deny")} · {result.reason} · {result.status} · {result.report_revision}
     </p>}
     {qualification && <>
-      {qualification.status !== "revoked" && <div className="flex flex-wrap gap-2">
-        <input className={field} required maxLength={200} aria-label={base + " · " + t("decisionReason")}
-          placeholder={t("decisionReason")} value={reason} onChange={event => setReason(event.target.value)} />
-        {withdrawing ? <>
-          <button className={button} onClick={() => withdraw(false)}>{t("cancel")}</button>
-          <button className={button + " text-warning"} disabled={!reason.trim()} onClick={() => change("revoke")}>{t("permanent")}</button>
-        </> : <>
-          <button className={button} disabled={!reason.trim()} onClick={() => change(action)}>{t(action)}</button>
-          <button className={button} disabled={!reason.trim()} onClick={() => withdraw(true)}>{t("revoke")}</button>
-        </>}
-      </div>}
+      {(qualification.status === "active" || qualification.status === "suspended") &&
+        <QualificationActions base={base} action={qualification.status === "active" ? "suspend" : "resume"} submit={change} />}
       {qualification.history.map((item, i) => <p className="break-all text-xs" key={i}>
         {item.time} · {item.owner} · {item.before} → {item.after} · {item.reason}
       </p>)}

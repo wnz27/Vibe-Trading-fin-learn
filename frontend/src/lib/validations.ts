@@ -14,7 +14,7 @@ export type Criteria = {
 type Identity = { instrument: string; path_id: string; source_hash: string; parameters_hash: string; assumptions_hash: string };
 type Approval = { owner: string; approved_at: string };
 export type Qualification = {
-  status: "active" | "suspended" | "revoked";
+  status: "active" | "suspended" | "revoked" | "unknown";
   history: { owner: string; time: string; reason: string; before: string; after: string }[];
 };
 export type Admission = { allowed: boolean; reason: string; status: string; report_revision?: string };

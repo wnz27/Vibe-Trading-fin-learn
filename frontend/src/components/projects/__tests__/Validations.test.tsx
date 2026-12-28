@@ -220,3 +220,23 @@ it("compares two approved revisions without running the older one", async () => 
   expect(await screen.findByText(/Max. drawdown.*20.*18/)).toBeVisible();
   expect(writes).toHaveLength(0);
 });
+
+it("keeps the report available but offers no state changes when the latest qualification is unreadable", async () => {
+  const unknown = { ...receipt, qualifications: { BTC: { status: "unknown", history: [] } } };
+  server(() => unknown, [unknown]);
+  await review();
+  expect(screen.getByText(/BTC-USDT-SWAP.OKX.*Unknown/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Export review" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+  expect(writes).toHaveLength(0);
+});
+
+it("rejects a non-boolean admission even with a matching active receipt", async () => {
+  const malformed = { allowed: "false", status: "active", reason: "Malformed", report_revision: "val_r2" };
+  server(path => path.endsWith("/check") ? malformed : receipt, [receipt]);
+  await review();
+  await click("BTC · Check P5 eligibility");
+  expect(await screen.findByText(/Denied.*Unable to verify/)).toBeVisible();
+  expect(screen.queryByText(/Allowed/)).toBeNull();
+});

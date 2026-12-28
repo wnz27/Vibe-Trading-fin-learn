@@ -150,7 +150,7 @@ class Validation:
         if state["status"] == "publishing":
             view.pop("final" if "final_approval" in state else "rolling", None)
         if state["status"] == "complete":
-            view["qualifications"] = self._qualifications(state)
+            view["qualifications"] = self._visible_qualifications(state)
         return view
 
     def detail(self, revision: int | None = None) -> dict:
@@ -334,6 +334,17 @@ class Validation:
             "资格状态无法核验",
         )
         return data["records"]
+
+    def _visible_qualifications(self, state: dict) -> dict:
+        try:
+            return self._qualifications(state)
+        except (OSError, Invalid, KeyError, TypeError):
+            # The signed report remains readable independently of current admission.
+            return {
+                base: dict(status="unknown", history=[])
+                for base, verdict in state["final"]["verdicts"].items()
+                if verdict == "pass"
+            }
 
     def _issue(self, state: dict) -> None:
         if (self.root / "qualifications" / state["receipt"]).exists():
