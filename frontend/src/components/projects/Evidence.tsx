@@ -148,12 +148,15 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
   const original = useRef<Selection | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [selection, setSelection] = useState<Selection>();
+  const [formRevision, setFormRevision] = useState(0);
   const [view, setView] = useState<LinkedEvidence>();
   const [error, setError] = useState("");
 
   function select(next: Selection) {
     setError("");
     setView(undefined);
+    // Reselecting the same interval must also discard unsubmitted dates and validation errors.
+    setFormRevision(revision => revision + 1);
     setSelection({ ...next });
   }
 
@@ -211,7 +214,7 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
           </button>
           <button type="button" className={button} onClick={() => select(original.current!)}>{t("back")}</button>
         </div>}
-        {current && <WindowForm key={JSON.stringify(current)} current={current} select={select} />}
+        {current && <WindowForm key={formRevision} current={current} select={select} />}
         {error ? <p role="alert" className="text-warning">{error}</p> : !view ? <progress /> : <>
           <p className="flex flex-wrap gap-2">
             <strong>{view.instrument.id} · {view.series.interval} · {view.series.price_type} · {view.series.adjustment}</strong>

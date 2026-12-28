@@ -62,6 +62,19 @@ function view(index: number) {
   };
 }
 
+it("discards an invalid draft when returning to the already selected original review", async () => {
+  const review = await openReview(() => view(0));
+  const start = await review.findByLabelText("Start (UTC)");
+  fireEvent.change(start, { target: { value: "1970-01-01T00:03" } });
+  fireEvent.click(review.getByRole("button", { name: "Read interval" }));
+  expect(review.getByRole("alert")).toHaveTextContent("The end must be after the start.");
+
+  fireEvent.click(review.getByRole("button", { name: "Back to original review" }));
+  expect(await review.findByText("Headline 0")).toBeVisible();
+  expect(review.getByLabelText("Start (UTC)")).toHaveValue("1970-01-01T00:01");
+  expect(review.queryByRole("alert")).toBeNull();
+});
+
 it("switches once, drops late arrivals and restores the original revision and range", async () => {
   const lateA = Promise.withResolvers<unknown>();
   const lateB = Promise.withResolvers<unknown>();
