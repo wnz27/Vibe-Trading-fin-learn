@@ -356,6 +356,12 @@ function submit(url: string, detail: Experiment | undefined, action: string, bod
   return request<Experiment>(target, { method: "POST", body: JSON.stringify(payload) }, timeout);
 }
 
+function refreshSummary(item: Summary, result: Experiment) {
+  if (item.experiment_id !== result.experiment_id || item.revision !== result.revision) return item;
+  if (item.run_id && item.run_id !== result.run_id) return item;
+  return { ...item, run_id: result.run_id, status: result.status };
+}
+
 function useExperiment(url: string, initial?: Run) {
   const { t } = useTranslation("experiments");
   const [index, setIndex] = useState<Index>();
@@ -370,7 +376,7 @@ function useExperiment(url: string, initial?: Run) {
     setDetail(result);
     setIndex(current => current && ({
       ...current,
-      experiments: current.experiments.map(item => keyOf(item) === keyOf(result) ? { ...item, status: result.status } : item),
+      experiments: current.experiments.map(item => refreshSummary(item, result)),
     }));
   }, []);
   useSelection(url, selected, accept, setIndex, setError);

@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDialogFocus } from "@/components/command/useDialogFocus";
 import { request } from "@/lib/api";
-import { compareBars, utc, type ChartView, type Reading } from "@/lib/evidence";
+import { compareBars, utc, type ChartView, type Period, type Reading } from "@/lib/evidence";
 import type { Anomaly, EventRow, Path } from "@/lib/experiments";
 import { VelaCandles } from "./VelaCandles";
 
 const button = "rounded-md border px-2 py-1.5 text-sm hover:bg-muted disabled:opacity-50";
 export type Target = { arm?: string; time?: number; sequence?: number; signal?: string; anomaly?: Anomaly };
+type TradeInput = Period & { snapshot_id: string; checksum: string };
 type Props = {
   base: string; instrument: string; paths: Path[]; url: string; target: Target;
-  input?: { snapshot_id: string; checksum: string }; close: () => void; saveNote: (body: object) => Promise<boolean>;
+  input?: TradeInput; close: () => void; saveNote: (body: object) => Promise<boolean>;
 };
 type Step = { path: Path; event: EventRow };
 
@@ -144,35 +145,46 @@ function Timeline({ steps, target, view, saveNote }: { steps: Step[]; target: Ta
   </>;
 }
 
-function matchesChart(result: ChartView, snapshot: string, instrument: string) {
-  return result.snapshot_id === snapshot && result.instrument.id === instrument &&
+function sameWindow(a: Period, b: Period) {
+  return a.start === b.start && a.end === b.end;
+}
+
+function matchesChart(result: ChartView, input: TradeInput, instrument: string) {
+  return result.snapshot_id === input.snapshot_id && result.instrument.id === instrument &&
+    sameWindow(result.series, input) &&
     result.series.interval === "1m" && result.series.price_type === "trade" && !result.gaps.length;
 }
 
-function useChart(url: string, instrument: string, snapshot?: string) {
+function useChart(url: string, instrument: string, input?: TradeInput) {
   const [view, setView] = useState<ChartView | null>();
   useEffect(() => {
-    if (!snapshot) return;
+    if (!input) return;
     const abort = new AbortController();
     request<ChartView>(url, { signal: abort.signal, cache: "no-store" }).then(result => {
-      if (!abort.signal.aborted) setView(matchesChart(result, snapshot, instrument) ? result : null);
+      if (!abort.signal.aborted) setView(matchesChart(result, input, instrument) ? result : null);
     }).catch(() => { if (!abort.signal.aborted) setView(null); });
     return () => abort.abort();
-  }, [snapshot, instrument, url]);
+  }, [input, instrument, url]);
   return view;
 }
 
-function matchesPaths(paths: Path[], instrument: string, checksum: string) {
-  return paths.every((path, index) => path && path.instrument === instrument &&
-    path.arm === (index ? "B" : "A") && path.received.trade === checksum);
+function matchesTrade(path: Path, instrument: string, input: TradeInput) {
+  return path && path.instrument === instrument && sameWindow(path, input) && path.received.trade === input.checksum;
+}
+
+function matchesPaths(paths: Path[], instrument: string, input: TradeInput) {
+  const freeze = paths[0]?.freeze_id;
+  if (!freeze || paths.length !== 2) return false;
+  return paths.every((path, index) => matchesTrade(path, instrument, input) &&
+    path.freeze_id === freeze && path.arm === (index ? "B" : "A"));
 }
 
 export function ExperimentReplay({ base, paths, instrument, input, target, url, close, saveNote }: Props) {
   const { t } = useTranslation("experiments");
   const panel = useRef<HTMLDivElement>(null);
   useDialogFocus(true, panel, close, { restore: true });
-  const valid = input && matchesPaths(paths, instrument, input.checksum);
-  const view = useChart(url, instrument, valid ? input.snapshot_id : undefined);
+  const valid = input && matchesPaths(paths, instrument, input);
+  const view = useChart(url, instrument, valid ? input : undefined);
   const steps = useMemo(() => valid ? paths.flatMap(path => path.events.map(event => ({ path, event })))
     .sort((a, b) => a.event.time - b.event.time || a.event.sequence - b.event.sequence) : [], [paths, valid]);
 

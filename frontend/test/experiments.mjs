@@ -104,6 +104,9 @@ try {
   await panel.getByText("Counterevidence", { exact: true }).waitFor();
   assert(await button(panel, "Confirm and backtest offline").isDisabled());
   await button(panel, "Edit plan").click();
+  const cancel = await button(panel, "Cancel").boundingBox();
+  const save = await button(panel, "Save revision").boundingBox();
+  assert(cancel && save && cancel.x + cancel.width < save.x, "Revision actions must be separated");
   for (const base of ["BTC", "ETH"]) await pick(base).selectOption(snapshots[base]);
   await panel.getByLabel("Reason for revision").fill("补选相同开发区间的 BTC 合约，保持共同条件。");
   await button(panel, "Save revision").click();

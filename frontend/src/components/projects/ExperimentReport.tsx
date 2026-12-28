@@ -164,7 +164,8 @@ export function ExperimentReport({ detail, url, saveNote }: {
     const result = detail.comparisons[base];
     const paths = [detail.paths[base + "-A"], detail.paths[base + "-B"]];
     const open = (item: Target) => setTarget({ base, item });
-    const input = market.inputs.find(item => item.purpose === "trade");
+    const input = paths.every(path => path?.run_id === detail.run_id)
+      ? market.inputs.find(item => item.purpose === "trade") : undefined;
     return <section key={base} data-comparison={base} className="space-y-3 border-t pt-3">
       {result?.instrument === market.instrument ? <>
         <div className="flex flex-wrap items-center gap-2">
