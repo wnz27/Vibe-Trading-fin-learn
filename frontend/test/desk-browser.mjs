@@ -122,7 +122,25 @@ try {
         assert(geometry.cutoff.width < geometry.form.width);
       });
     }
-    if (lang !== "en") {
+    if (width === 375) {
+      const menuVisible = await evaluate(() =>
+        document.querySelector('button[aria-controls="shell-sidebar"][aria-expanded="false"]').checkVisibility()
+      );
+      check(`#11 ${lang} mobile menu leaves the full width for Desk`, () => {
+        assert.equal(geometry.aside.width, 0);
+        assert.equal(geometry.main.width, geometry.visibleWidth);
+        assert(menuVisible);
+      });
+      await show(`${lang}-desk-drawer`, width);
+      const drawer = await evaluate(() =>
+        document.querySelector('#shell-sidebar[role="dialog"][aria-modal="true"]').getBoundingClientRect().toJSON()
+      );
+      check(`#11 ${lang} mobile drawer opens from the right`, () => {
+        assert.equal(geometry.dir, "rtl");
+        assert(drawer.width > 0 && drawer.left > 0);
+        assert(Math.abs(drawer.right - geometry.visibleWidth) <= 1);
+      });
+    } else if (lang !== "en") {
       check(`#11 ${lang} sidebar at inline start (right) at ${width}px`, () => {
         assert.equal(geometry.dir, "rtl");
         assert(geometry.aside.width > 0);

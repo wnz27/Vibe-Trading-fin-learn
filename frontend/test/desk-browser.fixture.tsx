@@ -83,6 +83,11 @@ it.each(["en", "ar", "fa"])("renders the real %s Desk plan with the shared sideb
   expect(screen.getByRole("heading", { name: i18n.t("desk.title"), level: 1 })).toBeVisible();
   fireEvent.change(container.querySelector('input[type="datetime-local"]')!, { target: { value: "2026-01-02T08:30" } });
   snapshot(`${lang}-light-desk`);
+  if (lang !== "en") {
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("shell.openNavigation") }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    snapshot(`${lang}-desk-drawer`);
+  }
 });
 
 it("captures a blocked sidebar navigation and both version conflict actions", async () => {
