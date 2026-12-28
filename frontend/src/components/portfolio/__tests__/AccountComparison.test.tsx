@@ -86,12 +86,15 @@ it("compares matched shadow closes without treating a cash-flow break as zero", 
 it("inspects balances without connecting gaps or counting transfers as returns", async () => {
   await i18n.changeLanguage("en");
   read.mockResolvedValue({ paper_status: "ok", accounts: [{
-    label: "Cash", environment: "shadow", currency: "HKD", nav: 125, status: "ok",
+    label: "Cash", environment: "shadow", paper_id: "shadow-cash", currency: "HKD", nav: 125, status: "ok",
     history: [{ at: "2026-01-02", nav: 100, cash: 78, cash_by_currency: { USD: 10 } }, { at: "2026-01-03", nav: null },
       { at: "2026-01-04", nav: 125, flow: 25 }],
   }] });
   render(<AccountComparison />);
   fireEvent.click(await screen.findByRole("button", { name: /Cash.*Asset history/ }));
+  for (const link of screen.getAllByRole("link", { name: "Cash" })) {
+    expect(link).toHaveAttribute("href", "/paper-trading?account=shadow-cash");
+  }
   const slider = screen.getByRole("slider");
   expect(slider.getAttribute("aria-valuetext")).toMatch(/125.*Net transfers.*25/);
   expect(document.querySelector("path[vector-effect]")?.getAttribute("d")).not.toContain("L");

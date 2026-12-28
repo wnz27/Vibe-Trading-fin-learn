@@ -387,7 +387,7 @@ function Period({ version }: { version: string }) {
       <ReturnPeriods periods={report.return_periods} />
       <SessionAttribution key={report.start + report.end} curve={report.curve} currency={report.currency} />
       <CurrencyCheck key={"fx" + report.start + report.end} report={report} />
-      <StatementCheck key={report.start + report.end} report={report} />
+      <StatementCheck key={"statement" + report.start + report.end} report={report} />
       <ContributionTable report={report} />
     </>}
   </div>;
