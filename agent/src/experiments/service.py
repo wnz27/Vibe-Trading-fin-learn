@@ -7,11 +7,11 @@ from src.config.evidence import evidence_settings
 from src.evidence.store import EvidenceStore
 from src.nautilus_daily.contract import Invalid, digest, identifier, parse_record, require
 from src.projects.files import locked, write_atomic
-from src.projects.models import NoteRevision
 from src.projects.shared import get_store
 from src.projects.store import canonical_json, idea_definition_sha256, now_iso
 
 from . import execution, inputs, metrics, planning, report
+from .research import note_reference, report_note
 
 
 def _arms(market: dict) -> tuple[tuple[str, str], ...]:
@@ -113,21 +113,10 @@ class Experiment:
             and links.get("original_run_id") == run.get("original_run_id"),
             "实验回执不匹配",
         )
-        note = self._report(links)
+        note = report_note(self.project, links)
         (result,) = self.store.records(publication)
         require(_outcome(result) == run["status"], "实验状态与归档结果不匹配")
         return dict(result, report_revision=note.revision_id, report=note.content)
-
-    def _report(self, links: dict) -> NoteRevision:
-        note = self.projects.get_revision(links["report_revision"])
-        if (
-            not note
-            or note.project_id != self.project
-            or note.run_id != links["run_id"]
-            or note.identity_hash != links["report_hash"]
-        ):
-            raise Invalid("报告修订缺失或已变更")
-        return note
 
     @staticmethod
     def _run(runs: list, run_id: str | None) -> dict:
@@ -170,9 +159,9 @@ class Experiment:
         note, _ = self.projects.save_note(
             project_id=self.project,
             source="user",
-            subject=f"P3 · {self.key}",
+            subject=f"P3 · {note_reference(self.key)}",
             content=f"#{revision} {plan['question']}\n\n{plan['hypothesis']}\n\n{plan['criteria']}\n\n"
-            f"{plan['reason']}\n\n{canonical_json(plan['parameters'])}\n\n{fingerprint}",
+            f"{plan['reason']}\n\n{canonical_json(plan['parameters'])}\n\n{note_reference(fingerprint)}",
             note_id=previous["note_id"] if previous else None,
             idea_id=idea.idea_id,
             data_as_of=stamp,
@@ -249,7 +238,7 @@ class Experiment:
                 and idea_definition_sha256(idea) == plan["definition"]
                 and note
                 and note.revision_id == state["plan_revision"]
-                and note.content.endswith(fingerprint),
+                and note.content.endswith((fingerprint, note_reference(fingerprint))),
                 "假设或方案修订已变更",
             )
             self._access(plan)

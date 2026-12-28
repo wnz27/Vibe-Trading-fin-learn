@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from src.projects.shared import get_store
 from src.evidence.store import EvidenceStore
-from .research import explanation
+from .research import explanation, note_reference
 
 METRICS = {
     "candidates": "候选",
@@ -88,13 +88,15 @@ def _tables(lines: list[str], result: dict) -> dict:
 def _research_notes(lines: list[str], plan: dict, run: dict, comparisons: dict) -> None:
     lines.extend(["", "## 研究依据与反证", plan["evidence"]["scope"]])
     for side, label in (("support", "支持线索"), ("against", "反例")):
-        lines.extend(f"- {label} · {c['revision_id']} L{c['line']} · {c['text']}" for c in plan["evidence"][side])
+        lines.extend(
+            f"- {label} · {note_reference(c['revision_id'])} L{c['line']} · {c['text']}" for c in plan["evidence"][side]
+        )
     if remarks := explanation(plan["evidence"], comparisons):
         lines.extend(["", "## 解释", *remarks])
     lines.extend(["", *plan["evidence"]["unknown"], "下一步按事件核对未成交原因、有效盘口与资金费结算。"])
     if "original_run_id" in run:
         lines.append(
-            f"原运行 {run['original_run_id']} · "
+            f"原运行 {note_reference(run['original_run_id'])} · "
             + ("业务结果一致" if run["status"] == "complete" and run["difference"] is None else "复现未通过")
         )
 
@@ -110,7 +112,8 @@ def render(state: dict, run: dict, archive: dict) -> tuple[str, dict]:
         plan["hypothesis"],
         plan["criteria"],
         "",
-        f"方案 {state['plan_revision']} · 冻结 {state['freeze_id']} · 运行 {run['run_id']}",
+        f"方案 {note_reference(state['plan_revision'])} · 冻结 {note_reference(state['freeze_id'])} · "
+        f"运行 {note_reference(run['run_id'])}",
         "开发区间离线模拟。金额单位 USDT，费率与完成率之差以百分点计。结论按未舍入值计算。",
         plan["rules"]["模拟"],
         f"延迟 {plan['parameters']['latency_ms']} ms，滑点比例 {plan['parameters']['impact']}，"
@@ -141,7 +144,7 @@ def publish(store: EvidenceStore, state: dict, run: dict, result: dict) -> str:
     body, metric_lines = render(state, run, result)
     note, _ = get_store().save_note(
         project_id=project,
-        subject="P3 · " + run["run_id"],
+        subject="P3 · " + note_reference(run["run_id"]),
         source="user",
         data_as_of=run["created_at"],
         content=body,

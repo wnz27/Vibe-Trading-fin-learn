@@ -13,6 +13,7 @@ from src.evidence import disclosures
 from src.evidence.index import Unavailable
 from src.evidence.store import EvidenceStore
 from src.memory.store import find_sensitive
+from src.nautilus_daily.contract import Invalid
 from src.projects.models import NoteRevision
 from src.projects.shared import get_store
 
@@ -155,7 +156,8 @@ def _news(store: EvidenceStore, data: dict, end: int, sides: dict, unknown: list
                 )
 
 
-def _report_note(project: str, links: dict) -> NoteRevision:
+def report_note(project: str, links: dict) -> NoteRevision:
+    """Resolve the exact report for both research citations and run recovery."""
     note = get_store().get_revision(links["report_revision"])
     if (
         not note
@@ -163,7 +165,7 @@ def _report_note(project: str, links: dict) -> NoteRevision:
         or note.identity_hash != links["report_hash"]
         or note.run_id != links["run_id"]
     ):
-        raise ValueError("实验报告依据无法核对")
+        raise Invalid("报告修订缺失或已变更")
     return note
 
 
@@ -171,7 +173,7 @@ def _prior(store: EvidenceStore, project: str, data: dict, selected: dict, sides
     links = data["links"]
     if links.get("original_run_id"):
         return
-    note = _report_note(project, links)
+    note = report_note(project, links)
     (result,) = store.records(data)
     lines = note.content.splitlines()
     for base, comparison in result["comparisons"].items():
@@ -297,6 +299,13 @@ def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) 
     )
 
 
+def note_reference(value: str) -> str:
+    """Group generated IDs whose digit runs would be mistaken for payment data in notes."""
+    if find_sensitive(value) == "card number":
+        return "·".join(value[i : i + 8] for i in range(0, len(value), 8))
+    return value
+
+
 def explanation(material: dict, comparisons: dict) -> list[str]:
     """Relate the approved references to verified verdicts without rerunning a model."""
     lines = []
@@ -307,6 +316,7 @@ def explanation(material: dict, comparisons: dict) -> list[str]:
         for base, result in comparisons.items():
             if item.get("instrument", base).split("-")[0] == base:
                 lines.append(
-                    f"{base} · {item['revision_id']} L{item['line']} 为研究{label}，同信号配对结果为「{result['verdict']}」。"
+                    f"{base} · {note_reference(item['revision_id'])} L{item['line']} 为研究{label}，"
+                    f"同信号配对结果为「{result['verdict']}」。"
                 )
     return lines

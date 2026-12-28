@@ -5,9 +5,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from src.experiments import report, research
+from src.experiments import report, research, service
 from src.experiments.v2_template import DEFAULTS, RULES
+from src.nautilus_daily.contract import digest
 from src.nautilus_daily.okx import DEFAULT
+from src.projects.shared import get_store
+from src.projects.store import ProjectRefused
 
 SYMBOL = DEFAULT["id"]
 MARKET = dict(instrument=SYMBOL, start=10, end=20, inputs=[dict(snapshot_id="trade", purpose="trade")])
@@ -70,8 +73,49 @@ def _report_data():
     return state, run, result
 
 
+def test_generated_fingerprint_round_trips_through_plan_note(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path))
+    monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
+    projects = get_store()
+    pid = projects.create_project("Research").project_id
+    value = digest({"synthetic": 192})
+    monkeypatch.setattr(service, "digest", lambda _: value)
+    draft = service.create(pid, question="三档挂单成本？")
+    assert draft["fingerprint"] == value
+    note = projects.get_revision(draft["plan_revision"])
+    assert note.content.replace("·", "").endswith(value)
+
+
+@pytest.mark.parametrize("field", ["freeze_id", "run_id", "revision_id"])
+def test_generated_report_references_do_not_relax_note_checks(field, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(tmp_path))
+    projects = get_store()
+    pid = projects.create_project("Research").project_id
+    state, run, result = _report_data()
+    state.update(idea_id=None)
+    state["plan"].update(project_id=pid, source={}, evidence=_material())
+    value = digest({"synthetic": 192})
+    if field == "freeze_id":
+        state[field] = value
+    elif field == "run_id":
+        run[field] = "run_" + value[:32]
+    else:
+        item = dict(revision_id=value, line=1, text="低费用")
+        state["plan"]["evidence"].update(support=[item], selected=[item])
+    store = Mock()
+    report.publish(store, state, run, result)
+    links = store.register_experiment.call_args.args[1]
+    note = projects.get_revision(links["report_revision"])
+    assert note.run_id == run["run_id"] and links["freeze_id"] == state["freeze_id"]
+    assert value[:32] in note.content.replace("·", "")
+    state["plan"]["question"] = value
+    with pytest.raises(ProjectRefused, match="card number"):
+        report.publish(store, state, run, result)
+
+
 def test_report_binds_market_paths_news_and_exact_matched_lines() -> None:
     state, run, result = _report_data()
+    result["comparisons"]["BTC"]["excluded"] = [dict(signal_id="s2", reasons=["跳过", "拒单"])]
     store = Mock()
     store.get.return_value = {"id": "wire", "identity": {"series": {"start": 10, "end": 20}}}
     store.records.return_value = [{"available_at": 23}, {"available_at": 32}]
@@ -83,6 +127,7 @@ def test_report_binds_market_paths_news_and_exact_matched_lines() -> None:
     assert save.call_args.kwargs["subject"] == "P3 · replay"
     content = save.call_args.kwargs["content"]
     assert "业务结果一致" in content and "ETH-A · missing" in content
+    assert "配对 1 · 排除 1" in content and "排除 s2 · 跳过、拒单" in content
     assert "委托延迟 200 ms · 等待分钟收盘 59700 ms" in content
     assert "0.1234567890 |" in content and "无样本" in content
     pid, links, archive = store.register_experiment.call_args.args
