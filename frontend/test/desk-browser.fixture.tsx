@@ -54,7 +54,7 @@ const css = styles.map((name) => readFileSync(join(assets, name), "utf8")).join(
   return `url(data:font/${file.split(".").pop()};base64,${font})`;
 });
 
-async function mount(path: string) {
+function mount(path: string) {
   const router = createMemoryRouter([{
     element: <Layout />,
     children: [
@@ -78,7 +78,7 @@ function snapshot(name: string) {
 it.each(["en", "ar", "fa"])("renders the real %s Desk plan with the shared sidebar", async (lang) => {
   await i18n.changeLanguage(lang);
   await waitFor(() => expect(i18n.resolvedLanguage).toBe(lang));
-  const { container } = await mount(`/desk?definition=${encodeURIComponent(templateId)}`);
+  const { container } = mount(`/desk?definition=${encodeURIComponent(templateId)}`);
   await waitFor(() => expect(container.querySelector("#desk-plan")).toBeVisible());
   expect(screen.getByRole("heading", { name: i18n.t("desk.title"), level: 1 })).toBeVisible();
   fireEvent.change(container.querySelector('input[type="datetime-local"]')!, { target: { value: "2026-01-02T08:30" } });
@@ -93,7 +93,7 @@ it.each(["en", "ar", "fa"])("renders the real %s Desk plan with the shared sideb
 it("captures a blocked sidebar navigation and both version conflict actions", async () => {
   await i18n.changeLanguage("en");
   desk.save.mockRejectedValueOnce(new ApiError("Fixture revision mismatch", 409));
-  const { router } = await mount(`/desk/edit?id=${encodeURIComponent(userId)}`);
+  const { router } = mount(`/desk/edit?id=${encodeURIComponent(userId)}`);
   fireEvent.click(await screen.findByRole("button", { name: "Auto arrange" }));
   fireEvent.click(within(screen.getByRole("complementary")).getByRole("link", { name: "Desk" }));
   const dialog = await screen.findByRole("alertdialog");
