@@ -245,14 +245,14 @@ RESIDUE_ARTIFACTS = {
     "gtja191_099",
     "gtja191_121",
 }
-# Declared partial windows: rolling(60, min_periods=20/30) and a >=90% coverage rule.
-PARTIAL_WINDOWS = {"academic_corr_rewire"}
+PARTIAL_WINDOW = "academic_corr_rewire"
 # The fallback benchmark is the cross-sectional mean of the closes present that day,
 # so one symbol's missing close moves every symbol's "benchmark down" flag on the
 # next bar. The symbol's own inputs are masked; the benchmark is left as it is.
-BENCHMARK_FROM_THE_PANEL = {"gtja191_075", "gtja191_149", "gtja191_182"}
+BENCHMARK_WINDOWS = {"gtja191_075": 50, "gtja191_149": 253, "gtja191_182": 20}
 
 
+_SEPARATE_GAP_TESTS = set(SMOOTHERS) | RESIDUE_ARTIFACTS | {PARTIAL_WINDOW} | set(BENCHMARK_WINDOWS)
 _VALUE_ORACLE_SYMBOLS = (_SYMBOL, 16)
 
 
@@ -260,11 +260,9 @@ def _all_alpha_ids() -> list[str]:
     return list(get_default_registry().list())
 
 
-@pytest.mark.parametrize("alpha_id", _all_alpha_ids())
+@pytest.mark.parametrize("alpha_id", sorted(set(_all_alpha_ids()) - _SEPARATE_GAP_TESTS))
 def test_no_finite_value_after_a_gap_differs_from_the_gap_free_one(alpha_id: str) -> None:
     """The value oracle: sees comparison gates the perturbation oracle cannot."""
-    if alpha_id in set(SMOOTHERS) | RESIDUE_ARTIFACTS | PARTIAL_WINDOWS | BENCHMARK_FROM_THE_PANEL:
-        pytest.skip("classified above: smoother, residue artifact, partial window or panel benchmark")
     registry = get_default_registry()
     deps = set(registry.get(alpha_id).meta.get("columns_required", []))
     base = _base()
@@ -284,8 +282,7 @@ def test_no_finite_value_after_a_gap_differs_from_the_gap_free_one(alpha_id: str
 
 
 def test_the_value_oracle_exemptions_are_real_alphas() -> None:
-    known = set(_all_alpha_ids())
-    assert (RESIDUE_ARTIFACTS | PARTIAL_WINDOWS | BENCHMARK_FROM_THE_PANEL | set(SMOOTHERS)) <= known
+    assert _SEPARATE_GAP_TESTS <= set(_all_alpha_ids())
 
 
 # Each gate's longest input reach in bars (see the comment above its mask).
@@ -323,6 +320,54 @@ def _small_float_panel(n_symbols: int = 5, n_rows: int = 400) -> dict[str, pd.Da
     panel["amount"] = panel["vwap"] * panel["volume"]
     panel["sector"] = frame(np.tile(np.arange(n_symbols) % 3, (n_rows, 1)))
     return panel
+
+
+@pytest.mark.parametrize("alpha_id", sorted(RESIDUE_ARTIFACTS))
+def test_rounding_sensitive_windows_mask_the_entire_gap(alpha_id: str) -> None:
+    """Later rank ties can move, but no output is valid while the gap is in reach."""
+    registry = get_default_registry()
+    meta = registry.get(alpha_id).meta
+    panel = _small_float_panel(n_symbols=24, n_rows=450)
+    symbols = list(_VALUE_ORACLE_SYMBOLS)
+    recovery = _GAP + meta["min_warmup_bars"]
+    clean = registry.compute(alpha_id, panel).iloc[recovery:, symbols]
+    for field in meta["columns_required"]:
+        panel[field].iloc[_GAP, symbols] = np.nan
+    out = registry.compute(alpha_id, panel).iloc[:, symbols]
+    assert out.iloc[_GAP:recovery].isna().all().all()
+    assert np.isfinite(clean).any().all()
+    pd.testing.assert_frame_equal(out.iloc[recovery:].notna(), clean.notna())
+
+
+def test_partial_window_requires_ninety_percent_of_event_returns() -> None:
+    panel = _small_float_panel()
+    # One missing close loses two of 20 returns. Two consecutive gaps lose three.
+    panel["close"].iloc[_GAP, :2] = np.nan
+    panel["close"].iloc[_GAP + 1, 1] = np.nan
+    out = get_default_registry().compute(PARTIAL_WINDOW, panel)
+    assert out.iloc[_GAP, :2].isna().all()
+    assert np.isfinite(out.iloc[_GAP + 2, 0])
+    assert out.iloc[_GAP + 2 : _GAP + 20, 1].isna().all()
+    assert np.isfinite(out.iloc[_GAP + 20, 1])
+
+
+@pytest.mark.parametrize("alpha_id", sorted(BENCHMARK_WINDOWS))
+def test_panel_benchmark_keeps_other_symbols_observable(alpha_id: str) -> None:
+    """Identical falling closes keep the benchmark unchanged and supply 252 down days."""
+    panel = _small_float_panel(n_symbols=2, n_rows=560)
+    close = panel["close"]
+    close.iloc[:, :] = 600.0 - np.arange(len(close))[:, None]
+    panel["high"], panel["low"] = close + 2, close - 2
+    panel["open"] = close + 1
+    panel["open"].iloc[::2] -= 2
+    gap = 275
+    close.iloc[gap, 0] = np.nan
+    out = get_default_registry().compute(alpha_id, panel)
+    recovery = gap + BENCHMARK_WINDOWS[alpha_id]
+    expected = 1.0 if alpha_id == "gtja191_149" else 0.5
+    np.testing.assert_allclose(out.iloc[gap:recovery + 1, 1], expected)
+    assert out.iloc[gap:recovery, 0].isna().all()
+    assert out.iloc[recovery, 0] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
