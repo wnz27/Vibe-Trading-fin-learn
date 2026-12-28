@@ -375,7 +375,7 @@ describe("Composer draft integrity", () => {
   });
 });
 
-it.each([false, undefined])("preserves only rejected drafts when switching during preflight (%s)", async accepted => {
+it.each([false, undefined] as const)("preserves only rejected drafts when switching during preflight (%s)", async accepted => {
   let finish!: () => void;
   const onSubmit = () => new Promise<false | void>(resolve => { finish = () => resolve(accepted); });
   const view = (sessionKey: string) => <Composer {...baseProps} onSubmit={onSubmit} sessionKey={sessionKey} />;
@@ -426,15 +426,15 @@ it("keeps new-chat and research handoff drafts separate across page unmounts", (
 });
 
 it("hides a submitted draft while its bubble is visible and restores it on rejection", async () => {
-  let finish!: (ok: boolean) => void;
-  const onSubmit = () => new Promise<boolean>(resolve => { finish = resolve; });
+  const submission = Promise.withResolvers<false>();
+  const onSubmit = () => submission.promise;
   const { rerender } = render(<Composer {...baseProps} onSubmit={onSubmit} />);
   const field = screen.getByLabelText(i18n.t("agent.messageInputLabel")) as HTMLTextAreaElement;
   fireEvent.change(field, { target: { value: "Compare two funds" } });
   fireEvent.keyDown(field, { key: "Enter" });
   rerender(<Composer {...baseProps} onSubmit={onSubmit} streaming />);
   expect(field.value).toBe("");
-  await act(async () => finish(false));
+  await act(async () => submission.resolve(false));
   expect(field.value).toBe("Compare two funds");
 });
 

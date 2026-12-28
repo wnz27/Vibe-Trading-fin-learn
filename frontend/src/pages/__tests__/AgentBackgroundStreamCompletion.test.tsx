@@ -31,7 +31,7 @@ vi.mock("@/lib/api", async () => {
   const { threadFixture } = await import("./threadFixture");
   return { ...actual, api: { ...apiMock,
     getSessionProject: async () => ({ project: null }),
-    getSessionThread: async (sid: string) => threadFixture(await apiMock.getSessionThread(sid)),
+    getSessionThread: async (sid: string) => threadFixture(sid, await apiMock.getSessionThread(sid)),
     listPendingInputs: async () => ({ items: [] }),
   } };
 });

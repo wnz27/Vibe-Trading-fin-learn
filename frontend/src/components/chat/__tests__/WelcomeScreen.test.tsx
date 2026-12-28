@@ -174,7 +174,7 @@ describe("WelcomeScreen", () => {
     const expected = [
       ["crossMarketPortfolio", "multiMarketBacktest"],
       ["thesisTracker", "valueInvesting"],
-    ];
+    ] as const;
     for (const [index, [example, category]] of expected.entries()) {
       const trigger = screen.getByRole("button", { name: "Browse all examples" });
       if (index > 0) await user.click(trigger);

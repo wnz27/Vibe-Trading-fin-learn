@@ -1,7 +1,7 @@
 import type { ThreadDisplayItem, ThreadPage } from "@/lib/api";
 
 /** Build canonical thread pages from concise historical-turn test data. */
-export function threadFixture(rows: any[]): ThreadPage {
+export function threadFixture(session_id: string, rows: any[]): ThreadPage {
   const items: ThreadDisplayItem[] = [];
   let pending: any[] = [];
   const append = (turn_id: string, ts: number, data: any) => {
@@ -25,5 +25,5 @@ export function threadFixture(rows: any[]): ThreadPage {
     append(turn, end, { type: "turn_end", status: meta.status || "completed", summary: row.content, elapsed_ms: meta.elapsed_ms, display: meta });
   }
   for (const user of pending) append(user.linked_attempt_id || user.message_id, Date.parse(user.created_at) / 1000, { type: "user", content: user.content });
-  return { items, cursor: items.length, has_more: false };
+  return { session_id, items, cursor: items.length, has_more: false };
 }

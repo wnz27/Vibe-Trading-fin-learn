@@ -25,7 +25,7 @@ vi.mock("@/lib/api", async () => {
   return { ...actual, api: { ...apiMock,
     getSessionThread: async (sid: string) => {
       const rows = await apiMock.getSessionThread(sid);
-      return Array.isArray(rows) ? threadFixture(rows) : rows;
+      return Array.isArray(rows) ? threadFixture(sid, rows) : rows;
     },
     listPendingInputs: async () => ({ items: [] }),
   } };
