@@ -9,12 +9,9 @@
 Formula (verbatim from the report):
     RANK(CORR(((HIGH*0.9)+(CLOSE*0.1)),MEAN(VOLUME,30),10))^RANK(CORR(TSRANK(((HIGH+LOW)/2),4),TSRANK(VOLUME,10),7))
 
-Notes: x^y -> np.power after rank.
+Notes: Rank powers require both operands to be observed.
 """
 from __future__ import annotations
-
-import numpy as np
-import pandas as pd
 
 from src.factors.base import (
     decay_linear,
@@ -46,7 +43,7 @@ __alpha_meta__ = {
     'frequency': ['1d'],
     'decay_horizon': 30,
     'min_warmup_bars': 39,
-    'notes': 'x^y -> np.power after rank.',
+    'notes': 'Rank powers require both operands to be observed.',
 }
 
 
@@ -61,11 +58,9 @@ def compute(panel):
     """
     c = panel["close"]
     h = panel["high"]
-    l = panel["low"]
+    low = panel["low"]
     v = panel["volume"]
     left = rank(ts_corr(h * 0.9 + c * 0.1, ts_mean(v, 30), 10))
-    right = rank(ts_corr(ts_rank((h + l) / 2.0, 4), ts_rank(v, 10), 7))
-    arr = np.power(left.to_numpy(dtype=np.float64, na_value=np.nan),
-                   right.to_numpy(dtype=np.float64, na_value=np.nan))
-    out = pd.DataFrame(arr, index=left.index, columns=left.columns)
-    return out
+    # The midpoint and twice the midpoint have identical time-series ranks.
+    right = rank(ts_corr(ts_rank(h + low, 4), ts_rank(v, 10), 7))
+    return signed_power(left, right)

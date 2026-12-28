@@ -13,9 +13,6 @@ Notes: DELAT in report typo = DELTA.
 """
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
-
 from src.factors.base import (
     decay_linear,
     delta,
@@ -66,7 +63,4 @@ def compute(panel):
 
     left = rank(delta(vw, 1))
     right = ts_rank(ts_corr(c, ts_mean(v, 50), 18), 18)
-    arr = np.power(left.to_numpy(dtype=np.float64, na_value=np.nan),
-                   right.to_numpy(dtype=np.float64, na_value=np.nan))
-    out = pd.DataFrame(arr, index=left.index, columns=left.columns)
-    return out
+    return signed_power(left, right)

@@ -13,9 +13,6 @@ Notes: x^y interpreted as x ** y after rank; both terms in (0,1].
 """
 from __future__ import annotations
 
-import numpy as np
-import pandas as pd
-
 from src.factors.base import (
     decay_linear,
     delta,
@@ -66,10 +63,4 @@ def compute(panel):
 
     left = rank(h - ts_min(h, 2))
     right = rank(ts_corr(vw, ts_mean(v, 120), 6))
-    out = signed_power(left, 1.0) * 0  # placeholder to load library
-    # We compute left ** right with NaN safety.
-    arr_l = left.to_numpy(dtype=np.float64, na_value=np.nan)
-    arr_r = right.to_numpy(dtype=np.float64, na_value=np.nan)
-    arr = np.power(arr_l, arr_r)
-    out = pd.DataFrame(arr, index=left.index, columns=left.columns) * -1.0
-    return out
+    return -signed_power(left, right)

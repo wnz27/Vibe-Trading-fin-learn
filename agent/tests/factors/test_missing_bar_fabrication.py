@@ -325,6 +325,29 @@ def _small_float_panel(n_symbols: int = 5, n_rows: int = 400) -> dict[str, pd.Da
     return panel
 
 
+@pytest.mark.parametrize(
+    ("alpha_id", "field", "reach", "expected"),
+    [
+        # Base and exponent percentile ranks for S0 on the first recovered bar.
+        ("gtja191_108", "volume", 125, -(6 / 24) ** (14 / 24)),
+        ("gtja191_115", "low", 10, (16 / 24) ** (23 / 24)),
+        ("gtja191_121", "volume", 80, -(12 / 24) ** (3 / 3)),
+        ("gtja191_131", "volume", 84, (5 / 24) ** (18 / 18)),
+    ],
+)
+def test_rank_power_requires_an_observed_exponent(alpha_id: str, field: str, reach: int, expected: float) -> None:
+    """Even the top rank (1 ** NaN) must wait for the exponent's window."""
+    panel = _small_float_panel(n_symbols=24)
+    recovery = 276
+    gap = recovery - reach
+    panel[field].iloc[gap] = np.nan
+    out = get_default_registry().compute(alpha_id, panel)
+
+    assert out.iloc[gap:recovery].isna().all().all()
+    assert out.iloc[recovery].notna().all()
+    assert out.iloc[recovery, 0] == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("alpha_id", sorted(GATE_REACH))
 def test_a_gate_keeps_its_verdict_on_complete_data(alpha_id: str) -> None:
     """#1452: masking on the operands' NaN would also blank constant-window correlations.

@@ -1446,7 +1446,7 @@
       "minimum_bars": 125,
       "policy": "full_window",
       "basis": "Nested full-window reach: input requires one bar; delay/delta adds lag; a complete n-row operator adds n-1. A recursive statistic seeds at its first observed input and skips missing observations.",
-      "source_sha256": "f8e7addccc8f6b1bc4ee2278d23dd7723df090ba213725544bcbdd20404980c2"
+      "source_sha256": "9ab5d4d7b3feef5398e0e286f910dbdb0b8e8c7779e8605031e0b8594be379f4"
     },
     "gtja191_109": {
       "minimum_bars": 1,
@@ -1488,7 +1488,7 @@
       "minimum_bars": 39,
       "policy": "full_window",
       "basis": "Nested full-window reach: input requires one bar; delay/delta adds lag; a complete n-row operator adds n-1. A recursive statistic seeds at its first observed input and skips missing observations.",
-      "source_sha256": "a3d5546be89e305c673590ca5b94bab39d9852e30c2749a0c89441de3cece9e0"
+      "source_sha256": "658dcb3236caf3efba79e7f01f2de4e63d9b03d45621fb66649f7a0b446c2cfc"
     },
     "gtja191_116": {
       "minimum_bars": 20,
@@ -1524,7 +1524,7 @@
       "minimum_bars": 80,
       "policy": "full_window",
       "basis": "Nested full-window reach: input requires one bar; delay/delta adds lag; a complete n-row operator adds n-1. A recursive statistic seeds at its first observed input and skips missing observations.",
-      "source_sha256": "33fd58a0481cf916f3ad1b5d43724dd387f060265465b36790b08432f34c460f"
+      "source_sha256": "22ad0461a6b0d05de9eb23b85af22d157f6f488c81e83c8e12332ec8fee191f5"
     },
     "gtja191_122": {
       "minimum_bars": 2,
@@ -1584,7 +1584,7 @@
       "minimum_bars": 84,
       "policy": "full_window",
       "basis": "Nested full-window reach: input requires one bar; delay/delta adds lag; a complete n-row operator adds n-1. A recursive statistic seeds at its first observed input and skips missing observations.",
-      "source_sha256": "54a5747e8af4ad52d1d09846ec22f87037514c1e2940cca378fc22ea39b37875"
+      "source_sha256": "c73e3ef9bfa59d9cfe12737c23b2b2d23664c1c290ae2915926616c5f7e978b0"
     },
     "gtja191_132": {
       "minimum_bars": 20,

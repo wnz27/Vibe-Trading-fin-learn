@@ -9,12 +9,9 @@
 Formula (verbatim from the report):
     ((RANK((VWAP-MIN(VWAP,12)))^TSRANK(CORR(TSRANK(VWAP,20),TSRANK(MEAN(VOLUME,60),2),18),3))*-1)
 
-Notes: 
+The highest rank still requires an observed exponent.
 """
 from __future__ import annotations
-
-import numpy as np
-import pandas as pd
 
 from src.factors.base import (
     decay_linear,
@@ -66,7 +63,4 @@ def compute(panel):
     left = rank(vw - ts_min(vw, 12))
     inner = ts_corr(ts_rank(vw, 20), ts_rank(ts_mean(v, 60), 2), 18)
     right = ts_rank(inner, 3)
-    arr = np.power(left.to_numpy(dtype=np.float64, na_value=np.nan),
-                   right.to_numpy(dtype=np.float64, na_value=np.nan))
-    out = pd.DataFrame(arr, index=left.index, columns=left.columns) * -1.0
-    return out
+    return -signed_power(left, right)
