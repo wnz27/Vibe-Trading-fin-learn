@@ -617,6 +617,19 @@ it("plays and pauses one step at a time, stopping at the last event", async () =
   }
 });
 
+it("replaces the quote chart and note when jumping to a later anomaly", async () => {
+  const panel = await openRun(url => url.pathname.endsWith("/bars") ? candles() : report);
+  fireEvent.click(await panel.findByRole("button", { name: /部分成交后撤余/ }));
+  const replay = within(await screen.findByRole("dialog", { name: "Vela · BTC" }));
+  fireEvent.click(await replay.findByRole("button", { name: /A #2.*quote/ }));
+  expect(await replay.findByLabelText("Vela")).toHaveTextContent("00:01:00Z");
+  fireEvent.change(replay.getByLabelText("Review note"), { target: { value: "Quote only" } });
+  fireEvent.click(replay.getByRole("button", { name: "Jump to anomaly" }));
+  expect(replay.getByLabelText("Review note")).toHaveValue("");
+  expect(await replay.findByText(/00:03:00Z/, { selector: "output" })).toBeVisible();
+  expect(replay.getAllByLabelText("Vela")).toHaveLength(1);
+});
+
 it("keeps the first selected candle until the next completed minute", async () => {
   const events = [decision, quote, order, fill, { ...cancel, time: fill.time + 500 }, { ...cancel, sequence: 6 }];
   const panel = await openRun(url => url.pathname.endsWith("/bars") ? candles() : {

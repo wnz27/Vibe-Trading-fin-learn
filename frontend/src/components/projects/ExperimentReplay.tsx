@@ -141,7 +141,7 @@ function Timeline({ steps, target, view, saveNote }: { steps: Step[]; target: Ta
     <Navigation state={state} first={first} signal={signal} anomaly={anomaly} />
     <Candle key={Math.floor(step.event.time / 60_000)} view={view} time={step.event.time} />
     <ArmEvents steps={steps} cursor={cursor} jump={jump} />
-    {!playing || last ? <Note key={cursor} step={step} save={saveNote} /> : null}
+    {!playing || last ? <Note key={`note-${cursor}`} step={step} save={saveNote} /> : null}
   </>;
 }
 
