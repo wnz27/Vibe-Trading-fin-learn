@@ -43,11 +43,15 @@ function Revision({ previous, reason, changes }: Pick<Disclosure, "previous" | "
   </p>;
 }
 
+function supportsComparison({ instrument, series }: LinkedEvidence) {
+  return instruments.includes(instrument.id) && series.interval === "1m" && series.price_type === "trade";
+}
+
 function ResearchDraft({ project, view }: { project: string; view: LinkedEvidence }) {
   const { t } = useTranslation(["evidence", "translation"]);
   const { series, instrument, run } = view;
   const { filed_reference, snapshot_id, origin, start, end, cutoff } = view;
-  const comparison = instruments.includes(instrument.id) && series.interval === "1m" && series.price_type === "trade" &&
+  const comparison = supportsComparison(view) &&
     <Experiments project={project} source={{ filed_reference, snapshot_id, origin, start, end, cutoff }} />;
   if (!view.bars.length || view.gaps.length || view.engine_error || view.engine.length !== view.bars.length) return comparison;
   const lines = [
@@ -61,6 +65,20 @@ function ResearchDraft({ project, view }: { project: string; view: LinkedEvidenc
   return <>{comparison}<Link className={button} to="/" state={{ paperDraft: lines.join("\n") }}>{t("draft")}</Link></>;
 }
 
+function DisclosureRecord({ row }: { row: Disclosure["records"][number] }) {
+  const { t } = useTranslation("evidence");
+  return <article className="space-y-1 py-1">
+    <strong>{row.title ?? [row.issuer, row.period, row.metric, row.value, row.unit].join(" ")}</strong>
+    {row.summary && <p>{row.summary}</p>}
+    <p className="break-all text-xs text-muted-foreground">
+      {row.url ?? row.id}
+      {row.first_published_at != null && row.first_published_at !== row.published_at && <> · {t("first")} {utc(row.first_published_at)}</>}
+      {" · "}{t("published")} {row.published_date ?? utc(row.published_at)} · {t("available")} {utc(row.available_at)}
+      {row.collected_at != null && <> · {t("collected")} {utc(row.collected_at)}</>}
+    </p>
+  </article>;
+}
+
 function Disclosures({ events }: { events: Disclosure[] }) {
   const { t } = useTranslation("evidence");
   return events.map(event => <section key={event.snapshot_id} className="space-y-1 border-t pt-3">
@@ -71,24 +89,15 @@ function Disclosures({ events }: { events: Disclosure[] }) {
     {event.limitation && <p className="text-warning">{event.limitation}</p>}
     <Revision previous={event.previous} reason={event.reason} changes={event.changes} />
     {!event.records.length && event.coverage === "complete" && !event.limitation && <p>{t("empty")}</p>}
-    {event.records.map(row => <article key={row.id} className="space-y-1 py-1">
-      <strong>{row.title ?? [row.issuer, row.period, row.metric, row.value, row.unit].join(" ")}</strong>
-      {row.summary && <p>{row.summary}</p>}
-      <p className="break-all text-xs text-muted-foreground">
-        {row.url ?? row.id}
-        {row.first_published_at != null && row.first_published_at !== row.published_at && <> · {t("first")} {utc(row.first_published_at)}</>}
-        {" · "}{t("published")} {row.published_date ?? utc(row.published_at)} · {t("available")} {utc(row.available_at)}
-        {row.collected_at != null && <> · {t("collected")} {utc(row.collected_at)}</>}
-      </p>
-    </article>)}
+    {event.records.map(row => <DisclosureRecord key={row.id} row={row} />)}
   </section>);
 }
 
-function Records({ view, project, close }: { view: LinkedEvidence; project: string; close: () => void }) {
+function RunInputs({ run, quote }: { run: NonNullable<LinkedEvidence["run"]>; quote: string }) {
   const { t } = useTranslation("evidence");
-  const { run } = view;
+  const { observations } = run;
   return <>
-    {run && <details className="break-all border-t pt-2 text-xs">
+    <details className="break-all border-t pt-2 text-xs">
       <summary className="cursor-pointer text-sm font-medium">
         {t("run")} · {run.study_date} · {run.series_id} · r{run.revision}
       </summary>
@@ -101,17 +110,24 @@ function Records({ view, project, close }: { view: LinkedEvidence; project: stri
       {run.inputs.map((input, index) => <p key={index} className="border-t py-1">
         {input.purpose} · {span(input)} · {input.snapshot_id}<br />SHA-256 · {input.checksum}
       </p>)}
-    </details>}
-    {run?.observations && (["book", "funding"] as const).map(kind =>
+    </details>
+    {observations && (["book", "funding"] as const).map(kind =>
       <details key={kind} className="border-t pt-2 text-xs">
-        <summary className="cursor-pointer font-medium">{t(kind)} · {run.observations![kind].length}</summary>
+        <summary className="cursor-pointer font-medium">{t(kind)} · {observations[kind].length}</summary>
         <div className="max-h-44 overflow-auto font-mono">
-          {run.observations![kind].map((row, index) => <p key={index}>
-            {utc(row.time)} · {"rate" in row ? row.rate : `${row.bid} / ${row.ask} ${view.instrument.quote}`}
+          {observations[kind].map((row, index) => <p key={index}>
+            {utc(row.time)} · {"rate" in row ? row.rate : `${row.bid} / ${row.ask} ${quote}`}
             {" · "}{t("available")} {utc(row.available_at)}
           </p>)}
         </div>
       </details>)}
+  </>;
+}
+
+function Records({ view, project, close }: { view: LinkedEvidence; project: string; close: () => void }) {
+  const { t } = useTranslation("evidence");
+  return <>
+    {view.run && <RunInputs run={view.run} quote={view.instrument.quote} />}
     <section className="border-t pt-2">
       <h4 className="font-medium">{t("references")} · {view.references.length}</h4>
       {view.references.map((item, index) => <p key={index} className="break-all py-1 text-xs">
@@ -141,10 +157,39 @@ export function Evidence({ project, reference }: Props) {
   </>;
 }
 
-function EvidenceDialog({ project, reference, close }: Props & { close: () => void }) {
-  const { t } = useTranslation(["evidence", "translation"]);
-  const panel = useRef<HTMLDivElement>(null);
-  useDialogFocus(true, panel, close, { restore: true });
+function SnapshotDetails({ view, select }: { view: LinkedEvidence; select: (next: Selection) => void }) {
+  const { t } = useTranslation("evidence");
+  return <div className="space-y-1 break-all text-xs text-muted-foreground">
+    <p>{t("snapshot")} · {view.snapshot_id} · {t("source")} · {view.series.source} · {view.instrument.symbol}</p>
+    <p>{t("coverage")} · {span(view.series)} · {view.instrument.calendar} · {view.instrument.timezone}</p>
+    <p>{t("rules")} · {view.instrument.version} · {view.instrument.price_step} {view.instrument.quote}
+      {" · "}{view.instrument.size_step} {view.instrument.unit}
+      {view.series.price_type === "trade" && view.instrument.unit !== view.instrument.raw_unit &&
+        <> · 1 {view.instrument.raw_unit} = {view.instrument.multiplier} {view.instrument.unit}</>}
+      {view.series.factor && <> · {t("factor")} · {view.series.factor.version} · {view.series.factor.base_date}
+        {" · "}{t("published")} {utc(view.series.factor.published_at)} · {t("effective")} {utc(view.series.factor.effective_at)}</>}
+    </p>
+    {view.coverage && <p>{t("count")} · {view.coverage.actual} / {view.coverage.expected} · {t("duplicates")} {view.coverage.duplicates}
+      {view.coverage.closures.map((entry, index) => <span key={index}> · {t(entry.status)} {span(entry)}</span>)}
+    </p>}
+    {(view.series.start !== view.start || view.series.end !== view.end) &&
+      <button type="button" className="text-primary underline"
+        onClick={() => select({ snapshot_id: view.snapshot_id, cutoff: view.cutoff, start: view.series.start, end: view.series.end })}>
+        {t("inputRange")}
+      </button>}
+    <Revision previous={view.previous} reason={view.reason} changes={view.changes} />
+  </div>;
+}
+
+function matchesReview(result: LinkedEvidence, reference: string, original: Selection | null, selection?: Selection) {
+  const candidate = result.choices.find(item => item.snapshot_id === result.snapshot_id);
+  if (!candidate || candidate.instrument.id !== result.instrument.id || result.filed_reference !== reference) return false;
+  if (result.origin !== (original?.snapshot_id ?? result.snapshot_id)) return false;
+  return !selection || (["snapshot_id", "start", "end", "cutoff"] as const).every(key => result[key] === selection[key]);
+}
+
+function useEvidence(project: string, reference: string) {
+  const { t } = useTranslation("evidence");
   const original = useRef<Selection | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [selection, setSelection] = useState<Selection>();
@@ -172,24 +217,26 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
         setError([t(result.status), result.reason].filter(Boolean).join(" · "));
         return;
       }
-      const { snapshot_id, start, end, cutoff } = result;
-      const pin = { snapshot_id, start, end, cutoff };
-      const candidate = result.choices.find(item => item.snapshot_id === snapshot_id);
-      if (reference !== result.filed_reference || !candidate || candidate.instrument.id !== result.instrument.id ||
-          (selection && (start !== selection.start || end !== selection.end || cutoff !== selection.cutoff ||
-            snapshot_id !== selection.snapshot_id)) ||
-          result.origin !== (original.current?.snapshot_id ?? snapshot_id)) {
+      if (!matchesReview(result, reference, original.current, selection)) {
         setError(t("wrong"));
         return;
       }
-      original.current ??= pin;
+      const { snapshot_id, start, end, cutoff } = result;
+      original.current ??= { snapshot_id, start, end, cutoff };
       setChoices(result.choices);
       setView(result);
     }).catch(() => { if (!abort.signal.aborted) setError(t("unavailable")); });
     return () => abort.abort();
   }, [project, reference, selection, t]);
 
-  const current = selection ?? original.current;
+  return { original: original.current, current: selection ?? original.current, choices, select, formRevision, view, error };
+}
+
+function EvidenceDialog({ project, reference, close }: Props & { close: () => void }) {
+  const { t } = useTranslation(["evidence", "translation"]);
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocus(true, panel, close, { restore: true });
+  const { original, current, choices, select, formRevision, view, error } = useEvidence(project, reference);
   return <div className="fixed inset-0 z-[80] grid grid-cols-1 grid-rows-1 place-items-center bg-scrim/40 p-2 sm:p-6">
     <div role="dialog" ref={panel} aria-modal="true" aria-label={t("view")}
       className="flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background text-foreground shadow-xl">
@@ -200,21 +247,23 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
         </button>
       </header>
       <div className="space-y-3 overflow-y-auto overscroll-contain p-4 text-sm">
-        {current && <div className="flex flex-wrap items-center gap-2">
-          <select className="min-w-0 basis-full rounded-md border bg-background p-2 sm:flex-1" aria-label={t("picker")}
-            value={current.snapshot_id} onChange={event => select({ ...current, snapshot_id: event.target.value })}>
-            {choices.map(({ instrument: i, snapshot_id, series, in_run }) =>
-              <option key={snapshot_id} value={snapshot_id}>
-                {i.name} · {i.venue} · {i.product} · {i.name !== i.symbol && i.symbol + " · "}{series.interval} {series.price_type} {series.adjustment}
-                {" · "}{in_run ? t("input") : t("outside")} · {snapshot_id}
-              </option>)}
-          </select>
-          <button type="button" className={button} onClick={() => select(current)} aria-label={t("translation:projects.refresh")}>
-            <RefreshCw className="size-4" aria-hidden />
-          </button>
-          <button type="button" className={button} onClick={() => select(original.current!)}>{t("back")}</button>
-        </div>}
-        {current && <WindowForm key={formRevision} current={current} select={select} />}
+        {current && <>
+          <div className="flex flex-wrap items-center gap-2">
+            <select className="min-w-0 basis-full rounded-md border bg-background p-2 sm:flex-1" aria-label={t("picker")}
+              value={current.snapshot_id} onChange={event => select({ ...current, snapshot_id: event.target.value })}>
+              {choices.map(({ instrument: i, snapshot_id, series, in_run }) =>
+                <option key={snapshot_id} value={snapshot_id}>
+                  {i.name} · {i.venue} · {i.product} · {i.name !== i.symbol && i.symbol + " · "}{series.interval} {series.price_type} {series.adjustment}
+                  {" · "}{in_run ? t("input") : t("outside")} · {snapshot_id}
+                </option>)}
+            </select>
+            <button type="button" className={button} onClick={() => select(current)} aria-label={t("translation:projects.refresh")}>
+              <RefreshCw className="size-4" aria-hidden />
+            </button>
+            <button type="button" className={button} onClick={() => select(original!)}>{t("back")}</button>
+          </div>
+          <WindowForm key={formRevision} current={current} select={select} />
+        </>}
         {error ? <p role="alert" className="text-warning">{error}</p> : !view ? <progress /> : <>
           <p className="flex flex-wrap gap-2">
             <strong>{view.instrument.id} · {view.series.interval} · {view.series.price_type} · {view.series.adjustment}</strong>
@@ -222,26 +271,7 @@ function EvidenceDialog({ project, reference, close }: Props & { close: () => vo
             {!view.run && <span>{t("noRun")}</span>}
             <ResearchDraft project={project} view={view} />
           </p>
-          <div className="space-y-1 break-all text-xs text-muted-foreground">
-            <p>{t("snapshot")} · {view.snapshot_id} · {t("source")} · {view.series.source} · {view.instrument.symbol}</p>
-            <p>{t("coverage")} · {span(view.series)} · {view.instrument.calendar} · {view.instrument.timezone}</p>
-            <p>{t("rules")} · {view.instrument.version} · {view.instrument.price_step} {view.instrument.quote}
-              {" · "}{view.instrument.size_step} {view.instrument.unit}
-              {view.series.price_type === "trade" && view.instrument.unit !== view.instrument.raw_unit &&
-                <> · 1 {view.instrument.raw_unit} = {view.instrument.multiplier} {view.instrument.unit}</>}
-              {view.series.factor && <> · {t("factor")} · {view.series.factor.version} · {view.series.factor.base_date}
-                {" · "}{t("published")} {utc(view.series.factor.published_at)} · {t("effective")} {utc(view.series.factor.effective_at)}</>}
-            </p>
-            {view.coverage && <p>{t("count")} · {view.coverage.actual} / {view.coverage.expected} · {t("duplicates")} {view.coverage.duplicates}
-              {view.coverage.closures.map((entry, index) => <span key={index}> · {t(entry.status)} {span(entry)}</span>)}
-            </p>}
-            {(view.series.start !== view.start || view.series.end !== view.end) &&
-              <button type="button" className="text-primary underline"
-                onClick={() => select({ snapshot_id: view.snapshot_id, cutoff: view.cutoff, start: view.series.start, end: view.series.end })}>
-                {t("inputRange")}
-              </button>}
-            <Revision previous={view.previous} reason={view.reason} changes={view.changes} />
-          </div>
+          <SnapshotDetails view={view} select={select} />
           {view.gaps.map((gap, index) => <p key={index} className="text-warning">{t("gap")} · {span(gap)} · {gap.reason}</p>)}
           <EvidenceBars view={view} />
           <Records project={project} view={view} close={close} />

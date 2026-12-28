@@ -27,7 +27,10 @@ async function openReview(load: (url: URL) => unknown) {
     <NotePanel projectId={project} noteId={reference} onClose={vi.fn()} onChanged={vi.fn()} />
     <Draft />
   </MemoryRouter>);
-  fireEvent.click(await screen.findByRole("button", { name: "View data evidence" }));
+  const trigger = await screen.findByRole("button", { name: "View data evidence" });
+  expect(screen.queryByRole("dialog", { name: "View data evidence" })).toBeNull();
+  trigger.focus();
+  fireEvent.click(trigger);
   return within(await screen.findByRole("dialog"));
 }
 
@@ -40,9 +43,11 @@ it("opens the exact filed revision and leaves the report readable without a link
     return { status: "unlinked", reason: "Missing receipt" };
   });
   expect(await review.findByText(/Missing receipt/)).toBeVisible();
+  expect(review.getByRole("heading")).toHaveTextContent(note.revision_id);
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.getByText("Original")).toBeVisible();
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "View data evidence" })).toHaveFocus();
 });
 
 const range = { start: 60_000, end: 180_000, cutoff: 180_000 };
@@ -92,6 +97,8 @@ it("switches once, drops late arrivals and restores the original revision and ra
   });
   expect(await review.findByText("Headline 0")).toBeVisible();
   const picker = review.getByRole("combobox", { name: "Instrument and snapshot" });
+  expect(review.queryByText("Not used by the original run")).toBeNull();
+  expect(review.getByText("No linked run")).toBeVisible();
   fireEvent.click(review.getByRole("button", { name: "Refresh" }));
   fireEvent.change(picker, { target: { value: "B-1" } });
   expect(review.queryByText("Headline 0")).toBeNull();
@@ -197,10 +204,12 @@ it("keeps replay diagnostics and the original input visible together", async () 
   expect(first).toHaveTextContent("A-1 · 1970-01-01 00:01:00Z · close");
   expect(first).toHaveTextContent("Original input 100 · Vibe 100.1 · v2 100.2 · Vela —");
   expect(review.getByRole("cell", { name: "100.2" })).toBeVisible();
+  expect(review.queryByRole("link", { name: /Draft research/ })).toBeNull();
 });
 
 it("drafts an ETH comparison with its original reference and selected cutoff, then returns to the review", async () => {
-  const instrument = { ...choices[0].instrument, id: "ETH-USDT-SWAP.OKX", venue: "OKX", unit: "ETH" };
+  const instrument = { ...choices[0].instrument, id: "ETH-USDT-SWAP.OKX", venue: "OKX", unit: "ETH",
+    name: "Ethereum perpetual", symbol: "ETH-USDT-SWAP" };
   const snapshot_id = "ETH-1";
   const selected = { ...choices[0], snapshot_id, instrument, in_run: false };
   const review = await openReview(url => {
@@ -210,7 +219,9 @@ it("drafts an ETH comparison with its original reference and selected cutoff, th
     return { ...view(0), choices: [choices[0], selected],
       ...(url.searchParams.get("snapshot_id") === snapshot_id ? selected : {}) };
   });
-  fireEvent.change(await review.findByLabelText("Instrument and snapshot"), { target: { value: snapshot_id } });
+  expect(await review.findByRole("option", { name: /Ethereum perpetual.*ETH-USDT-SWAP/ })).toHaveValue(snapshot_id);
+  expect(review.queryByRole("button", { name: "Draft offline experiment" })).toBeNull();
+  fireEvent.change(review.getByLabelText("Instrument and snapshot"), { target: { value: snapshot_id } });
   fireEvent.click(await review.findByRole("button", { name: "Draft offline experiment" }));
   const draft = within(await screen.findByRole("dialog", { name: "Offline experiments" }));
   expect(await draft.findByLabelText(instrument.id)).toHaveValue(snapshot_id);
@@ -218,4 +229,141 @@ it("drafts an ETH comparison with its original reference and selected cutoff, th
   expect(draft.getByText(/Original snapshot/)).toHaveTextContent("1970-01-01 00:03:00Z");
   fireEvent.click(draft.getByRole("button", { name: "Close" }));
   expect(review.getByLabelText("Instrument and snapshot")).toHaveValue("ETH-1");
+});
+
+it.each([
+  ["filed reference", { filed_reference: "other" }],
+  ["original snapshot", { origin: "B-1" }],
+  ["missing choice", { choices: [choices[0]] }],
+  ["instrument", { instrument: choices[0].instrument }],
+  ["selected snapshot", { ...choices[2] }],
+  ["start", { start: 0 }],
+  ["end", { end: 240000 }],
+  ["cutoff", { cutoff: 120000 }],
+] as const)("rejects a different %s and recovers on a return to the original", async (_, mismatch) => {
+  const review = await openReview(url => url.searchParams.get("snapshot_id") === "B-1"
+    ? { ...view(1), ...mismatch } : view(0));
+  fireEvent.change(await review.findByLabelText("Instrument and snapshot"), { target: { value: "B-1" } });
+  expect(await review.findByRole("alert")).toHaveTextContent("The response does not match this selection.");
+  expect(review.queryByText(/Headline/)).toBeNull();
+  fireEvent.click(review.getByRole("button", { name: "Back to original review" }));
+  expect(await review.findByText("Headline 0")).toBeVisible();
+  expect(review.queryByRole("alert")).toBeNull();
+});
+
+it("keeps the filed note readable when evidence loading fails", async () => {
+  const review = await openReview(() => { throw new Error("offline"); });
+  expect(await review.findByRole("alert")).toHaveTextContent("Evidence unavailable");
+  fireEvent.click(review.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Original")).toBeVisible();
+});
+
+it("ignores a failed request after switching to another snapshot", async () => {
+  const late = Promise.withResolvers<unknown>();
+  const review = await openReview(url => {
+    const id = url.searchParams.get("snapshot_id");
+    return id === "B-1" ? late.promise : view(id === "C-1" ? 2 : 0);
+  });
+  const picker = await review.findByLabelText("Instrument and snapshot");
+  fireEvent.change(picker, { target: { value: "B-1" } });
+  expect(review.getByRole("progressbar")).toBeVisible();
+  fireEvent.change(picker, { target: { value: "C-1" } });
+  expect(await review.findByText("Headline 2")).toBeVisible();
+  await act(async () => late.reject(new Error("offline")));
+  expect(review.queryByRole("alert")).toBeNull();
+  expect(review.getByText("Headline 2")).toBeVisible();
+});
+
+it("only reports an empty search for complete disclosures without limitations", async () => {
+  const news = { ...view(0).events[0], coverage: "complete", records: [] };
+  const review = await openReview(() => ({
+    ...view(0), events: [news, { ...news, snapshot_id: "limited", limitation: "Restricted" },
+      { ...news, snapshot_id: "partial", coverage: "partial" }],
+  }));
+  expect(await review.findByText("No matching disclosures")).toBeVisible();
+  expect(review.getByText("Restricted")).toBeVisible();
+  expect(review.getByText("Restricted")).toHaveClass("text-warning");
+});
+
+it("shows corrected financial data and the news summary without an empty search message", async () => {
+  const news = view(0).events[0];
+  const review = await openReview(() => ({
+    ...view(0), events: [
+      { ...news, coverage: "complete", records: [{ ...news.records[0], summary: "Corrected filing", url: "https://news.example/item" }] },
+      { ...news, snapshot_id: "filing", kind: "fundamentals", coverage: "complete", records: [{
+        id: "report-1", issuer: "Issuer", period: "Q2", metric: "Profit", value: "18", unit: "USD",
+        url: "https://issuer.example/report", first_published_at: 0,
+        published_at: 60000, available_at: 90000, collected_at: 120000,
+      }] },
+    ],
+  }));
+  expect(await review.findByText("Issuer Q2 Profit 18 USD")).toBeVisible();
+  expect(review.queryByText("No matching disclosures")).toBeNull();
+  expect(review.getByText("Corrected filing")).toBeVisible();
+  expect(review.getByText("Corrected filing")).toHaveRole("paragraph");
+  const times = review.getByText(/issuer.example/);
+  expect(times).toHaveTextContent("First published 1970-01-01 00:00:00Z");
+  expect(times).toHaveTextContent("Published 1970-01-01 00:01:00Z · Available 1970-01-01 00:01:30Z · Collected 1970-01-01 00:02:00Z");
+});
+
+it("shows frozen run inputs, observations and the referenced experiment revision", async () => {
+  const review = await openReview(() => ({
+    ...view(0), run: {
+      series_id: "daily", study_date: "1970-01-01", revision: 2, run_id: "source-run", parameters: { count: 3 },
+      inputs: [{ ...range, snapshot_id: "A-1", purpose: "trade", checksum: "frozen-input" }],
+      fills: [], positions: [], observations: {
+        book: [{ time: 0, available_at: 60000, bid: "99", ask: "101" }],
+        funding: [{ time: 60000, available_at: 120000, rate: "0.005" }],
+      },
+    },
+    references: [{ ...range, snapshot_id: "A-1", purpose: "trade", run_id: "run", experiment_id: "plan", revision: 3,
+      path_id: "A", report_revision: "report-3", original_run_id: "first-run" }],
+  }));
+  fireEvent.click(await review.findByText(/Run and frozen inputs.*daily.*r2/));
+  expect(review.queryByText("No linked run")).toBeNull();
+  expect(review.getByText(/SHA-256 · frozen-input/)).toBeVisible();
+  expect(review.getByText('{"count":3}')).toBeVisible();
+  fireEvent.click(review.getByText("Best bid / ask · 1"));
+  expect(review.getByText(/99 \/ 101 USD/)).toBeVisible();
+  fireEvent.click(review.getByText("Funding rate · 1"));
+  expect(review.getByText(/0.005 · Available/)).toHaveTextContent("1970-01-01 00:02:00Z");
+  expect(review.getByText(/A · report-3 first-run/)).toHaveTextContent("Decision cutoff (UTC) 1970-01-01 00:03:00Z");
+  expect(review.getByRole("button", { name: "Experiment report" })).toBeVisible();
+});
+
+it.each([
+  [0, 180000, "1970-01-01T00:00", "1970-01-01T00:03"],
+  [60000, 240000, "1970-01-01T00:01", "1970-01-01T00:04"],
+] as const)("expands to [%i, %i) without moving the decision cutoff", async (start, end, from, to) => {
+  const review = await openReview(url => ({
+    ...view(0), start: Number(url.searchParams.get("start") ?? range.start),
+    instrument: { ...choices[0].instrument, multiplier: "0.05" },
+    end: Number(url.searchParams.get("end") ?? range.end), cutoff: Number(url.searchParams.get("cutoff") ?? range.cutoff),
+    series: { ...series, start, end, factor: { version: "split-1", base_date: "1970-01-01", published_at: 0, effective_at: 60000 } },
+  }));
+  expect(await review.findByText(/Adjustment factor · split-1/)).toHaveTextContent("Effective 1970-01-01 00:01:00Z");
+  expect(review.getByText(/Rules/)).toHaveTextContent("1 contract = 0.05 A");
+  fireEvent.click(review.getByRole("button", { name: "Read snapshot range" }));
+  expect(await review.findByText("Headline 0")).toBeVisible();
+  expect(review.getByLabelText("Start (UTC)")).toHaveValue(from);
+  expect(review.getByLabelText("End, exclusive (UTC)")).toHaveValue(to);
+  expect(review.getByLabelText("Decision cutoff (UTC)")).toHaveValue("1970-01-01T00:03");
+  expect(review.queryByText("Read snapshot range")).toBeNull();
+});
+
+it("withholds trade quantity conversions and comparisons for a mark price series", async () => {
+  const selected = { ...choices[0], series: { ...series, price_type: "mark" },
+    instrument: { ...choices[0].instrument, id: "BTC-USDT-SWAP.OKX", multiplier: "0.01", unit: "BTC" } };
+  const review = await openReview(() => ({ ...view(0), ...selected, choices: [selected] }));
+  expect(await review.findByText(/Rules/)).not.toHaveTextContent("1 contract =");
+  expect(review.queryByRole("button", { name: "Draft offline experiment" })).toBeNull();
+});
+
+it("withholds a research draft for a fully closed interval even without gaps", async () => {
+  const review = await openReview(() => ({
+    ...view(0), gaps: [], coverage: { expected: 0, actual: 0, duplicates: 0, closures: [{ ...range, status: "closed" }] },
+  }));
+  expect(await review.findByText(/Market closed/)).toBeVisible();
+  expect(review.queryByRole("link", { name: /Draft research/ })).toBeNull();
 });
