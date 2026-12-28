@@ -58,6 +58,7 @@
     "postcss": "^8.5.34",
     "tailwindcss": "^3.4.0",
     "typescript": "^5.7.0",
+    "vela-source": "https://codeload.github.com/LuxAlgo/Vela/tar.gz/6a691039b66d98269e952a1e110935f8dc3af233",
     "vite": "^8.4.1",
     "vitest": "^5.0.2"
   }

@@ -20,6 +20,9 @@ const PROXY_PATHS = [
 ];
 
 export default defineConfig(({ mode }) => {
+  // The published Vela ESM already combines the renderer into one unsplittable module.
+  // Use the matching tagged sources for both entries so they share one renderer registry.
+  const vela = path.resolve(import.meta.dirname, "node_modules/vela-source/src");
   const env = loadEnv(mode, process.cwd(), "");
   const apiTarget = env.VITE_API_URL || "http://127.0.0.1:8899";
   const apiProxy = { target: apiTarget, changeOrigin: true };
@@ -35,7 +38,11 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     resolve: {
-      alias: { "@": path.resolve(import.meta.dirname, "./src") },
+      alias: {
+        "@": path.resolve(import.meta.dirname, "./src"),
+        "@luxalgo/vela/plugin": path.join(vela, "plugin.ts"),
+        "@luxalgo/vela": path.join(vela, "index.ts"),
+      },
     },
     server: {
       port: 5899,
@@ -58,11 +65,14 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         output: {
-          manualChunks: (id: string) => {
-            if (/node_modules\/(react|react-dom|react-router)\//.test(id)) return "vendor-react";
-            if (/node_modules\/echarts\/lib\/chart\//.test(id)) return "vendor-series";
-            if (/node_modules\/zrender\//.test(id)) return "vendor-renderer";
-            return undefined;
+          codeSplitting: {
+            groups: [
+              { name: "vendor-react", test: /node_modules\/(react|react-dom|react-router)\// },
+              { name: "vendor-series", test: /node_modules\/echarts\/lib\/chart\// },
+              { name: "vendor-renderer", priority: 1, test: /node_modules\/zrender\// },
+              // Rolldown groups modules before minification. Keep small dependencies together.
+              { name: "vela", test: /node_modules\/vela-source\//, maxSize: 850_000, minSize: 60_000 },
+            ],
           },
         },
       },
