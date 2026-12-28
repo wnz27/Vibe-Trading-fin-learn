@@ -77,6 +77,7 @@ agent/uploads/
 /memory_index.db-wal
 /projects/
 /evidence/
+/okx-confirmations/
 /cache/
 /data/
 /reports/
