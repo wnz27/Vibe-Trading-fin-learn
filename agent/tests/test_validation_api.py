@@ -191,6 +191,18 @@ def test_real_rolling_and_one_final_with_latest_admission(
     assert client.post(path + "/final", json=lock).json() == report
     assert client.post(path + "/final", json=dict(lock, roster=["ETH"])).status_code == 409
     assert list(report["qualifications"]) == ["BTC"]
+    query = dict(revision=2, window=report["holdout"]["id"], scenario="original", base="BTC")
+    replay = client.get(path + "/replay", params=query).json()
+    assert replay["view"]["snapshot_id"] == replay["input"]["snapshot_id"]
+    assert not replay["view"]["gaps"] and len(replay["view"]["bars"]) == 1440
+    assert [p["arm"] for p in replay["paths"]] == ["A", "B"]
+    for leg in replay["paths"]:
+        assert leg["run_id"] == final_run and leg["freeze_id"] == report["fingerprint"]
+        assert leg["received"]["trade"] == replay["input"]["checksum"]
+        assert not {"observation", "seal", "prefix", "halted"}.intersection(leg)
+    rejected = dict(revision=2, receipt=report["receipt"], **report["identities"]["ETH"])
+    denial = client.post(path + "/check", json=rejected).json()
+    assert not denial["allowed"] and denial["status"] == "none"
     check = dict(revision=2, receipt=report["receipt"], **report["identities"]["BTC"])
     assert client.post(path + "/check", json=check).json()["allowed"]
     other = get_store().create_project("Other").project_id
