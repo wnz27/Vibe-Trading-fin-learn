@@ -14,7 +14,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -553,13 +553,11 @@ class TestDateRangeValidation:
         """Tushare loader should raise on reversed dates before fetching."""
         from backtest.loaders.tushare import DataLoader
 
-        # Tushare requires TUSHARE_TOKEN at init; skip if unavailable
-        import os
-        if not os.getenv("TUSHARE_TOKEN"):
-            pytest.skip("TUSHARE_TOKEN not set")
-        loader = DataLoader()
-        with pytest.raises(ValueError):
+        loader = object.__new__(DataLoader)
+        loader.api = Mock()
+        with pytest.raises(ValueError, match="start_date .* > end_date"):
             loader.fetch(["000001.SZ"], "2025-06-01", "2025-01-01")
+        assert not loader.api.mock_calls
 
 
 # ---------------------------------------------------------------------------
