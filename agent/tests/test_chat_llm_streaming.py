@@ -603,8 +603,11 @@ def test_empty_stream_fallback_keeps_cancellation_and_timeout(cancel):
             response = _client(fake).stream_chat([], should_cancel=stopped.is_set, on_text_chunk=text.append)
             assert not response.content and not response.tool_calls
         else:
-            with pytest.raises(ProviderStreamError, match="idle timeout"):
-                _client(fake).stream_chat([], idle_timeout_s=0.05, on_text_chunk=text.append)
+            # Exercise silence during fallback, independent of pull-thread startup time.
+            with patch("src.providers.stream_guard.time") as clock:
+                clock.monotonic.side_effect = lambda: 0.06 if fake.invoke_called else 0.0
+                with pytest.raises(ProviderStreamError, match="idle timeout"):
+                    _client(fake).stream_chat([], idle_timeout_s=0.05, on_text_chunk=text.append)
         assert fake.invoke_called and not text
     finally:
         release.set()
