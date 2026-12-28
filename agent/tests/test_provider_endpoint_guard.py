@@ -17,14 +17,7 @@ import httpx
 import pytest
 
 from src.providers import endpoint_guard
-
-
-_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy")
-
-
-def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in _PROXY_VARS:
-        monkeypatch.delenv(name, raising=False)
+from tests.provider_helpers import isolate_proxy_settings
 
 
 def _resolve_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
@@ -104,7 +97,7 @@ def test_guard_is_installed_on_both_clients() -> None:
 
 
 def test_proxy_applies_follows_the_process_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_proxy(monkeypatch)
+    isolate_proxy_settings(monkeypatch)
     assert not endpoint_guard.proxy_applies("https://provider.example/v1")
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
     assert endpoint_guard.proxy_applies("https://provider.example/v1")
@@ -126,7 +119,7 @@ def test_custom_model_uses_guarded_clients_unless_a_proxy_resolves_the_name(monk
     monkeypatch.delenv("VIBE_TRADING_DISABLE_HTTP_PROXY", raising=False)
     settings.reset_env_config()
 
-    _no_proxy(monkeypatch)
+    isolate_proxy_settings(monkeypatch)
     direct = llm.build_llm(policy=ToolPolicy.from_config(get_env_config()))
     assert isinstance(direct.http_async_client._transport._pool._network_backend, endpoint_guard._AsyncPublicOnlyBackend)
 

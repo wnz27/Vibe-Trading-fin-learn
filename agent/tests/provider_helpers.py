@@ -16,6 +16,14 @@ from src.providers.chat import ChatLLM
 from src.providers.settings import resolve_config
 
 
+def isolate_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep loopback fixtures local even when macOS supplies system proxies."""
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    # An empty proxy environment makes urllib fall back to the host settings.
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+
+
 def chat_with_adapter(adapter, model="test"):
     """Initialize ChatLLM normally while substituting only its SDK adapter."""
     snapshot = resolve_config(model_name=model, environment=dict(os.environ))

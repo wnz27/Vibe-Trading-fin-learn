@@ -12,6 +12,7 @@ import pytest
 
 from src.providers.chat import ChatLLM
 from src.providers.settings import resolve_config
+from tests.provider_helpers import isolate_proxy_settings
 from tests.provider_helpers import provider_server as provider_server
 
 
@@ -125,8 +126,7 @@ def test_close_respects_default_transport_ownership(monkeypatch, provider_server
     if provider != "openai":
         pytest.importorskip(f"langchain_{provider}")
     base_url, _ = provider_server
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        monkeypatch.delenv(name, raising=False)
+    isolate_proxy_settings(monkeypatch)
     snapshot = resolve_config(environment={
         "LANGCHAIN_PROVIDER": provider, "LANGCHAIN_MODEL_NAME": "m",
         f"{provider.upper()}_API_KEY": "sk-test", f"{provider.upper()}_BASE_URL": base_url,
