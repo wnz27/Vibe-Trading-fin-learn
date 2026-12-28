@@ -127,34 +127,48 @@ function Portfolio({ item }: { item: Stage["portfolio"] }) {
   </section>;
 }
 
+function ScenarioRow({ row, expanded, toggle, inspect }: {
+  row: Row; expanded: boolean; toggle: () => void; inspect: Inspect;
+}) {
+  const { t } = useTranslation("validations");
+  return <div className="space-y-2 border-t text-xs">
+    <button className="grid w-full gap-1 break-all py-2 text-start hover:bg-muted sm:grid-cols-[2fr_2fr_1fr]"
+      aria-expanded={expanded} onClick={toggle}
+      data-window={row.window} data-scenario={row.scenario}>
+      <b className={link}>{row.base} · {row.window} · {t(row.scenario, { defaultValue: row.scenario })}</b>
+      <span>{span(row)} {row.regime && t(row.regime)}</span>
+      <strong className={row.verdict === "pass" ? "" : "text-warning"}>{t(row.verdict)}</strong>
+    </button>
+    {expanded && <Measures row={row} open={inspect} />}
+  </div>;
+}
+
+function decision(verdict: Row["verdict"], final: boolean) {
+  if (verdict === "fail") return "rejected";
+  return final && verdict === "pass" ? "retained" : verdict;
+}
+
 export function ValidationResults({ stage, final, url, detail }: { stage: Stage; final?: boolean; url: string; detail: Detail }) {
   const { t } = useTranslation("validations");
+  const phase = final ? "final" : "rolling";
   const [active, show] = useState<Row>();
   const [target, inspect] = useState<Target>();
-  return <section className="space-y-3 border-t pt-3" data-stage={final ? "final" : "rolling"}>
+  return <section className="space-y-3 border-t pt-3" data-stage={phase}>
     <h3 className="font-semibold">{t(final ? "holdout" : "rolling")}</h3>
     {(Object.keys(stage.verdicts) as Base[]).map(base => {
       const verdict = stage.verdicts[base];
-      const result = verdict === "fail" ? "rejected" : final && verdict === "pass" ? "retained" : verdict;
+      const result = decision(verdict, !!final);
       return <section data-base={base} data-verdict={verdict} key={base}>
         <h4 className="mb-1 font-medium">{base} · {t(result)}</h4>
         <Checks items={stage.checks[base]} />
         {stage.rows.filter(row => row.base === base).map(row =>
-          <div className="space-y-2 border-t text-xs" key={row.window + "/" + row.scenario}>
-            <button className="grid w-full gap-1 break-all py-2 text-start hover:bg-muted sm:grid-cols-[2fr_2fr_1fr]"
-              aria-expanded={active === row} onClick={() => show(active === row ? undefined : row)}
-              data-window={row.window} data-scenario={row.scenario}>
-              <b className={link}>{base} · {row.window} · {t(row.scenario, { defaultValue: row.scenario })}</b>
-              <span>{span(row)} {row.regime && t(row.regime)}</span>
-              <strong className={row.verdict === "pass" ? "" : "text-warning"}>{t(row.verdict)}</strong>
-            </button>
-            {active === row && <Measures row={row} open={inspect} />}
-          </div>)}
+          <ScenarioRow key={row.window + "/" + row.scenario} row={row} expanded={active === row}
+            toggle={() => show(active === row ? undefined : row)} inspect={inspect} />)}
       </section>;
     })}
     <Portfolio item={stage.portfolio} />
     {target && active && createPortal(<ValidationReplay target={target} row={active} revision={detail.revision} url={url}
-      freeze={detail.fingerprint} run={detail.stages?.[final ? "final" : "rolling"]?.run_id}
+      freeze={detail.fingerprint} run={detail.stages?.[phase]?.run_id}
       close={() => inspect(undefined)} />, document.body)}
   </section>;
 }

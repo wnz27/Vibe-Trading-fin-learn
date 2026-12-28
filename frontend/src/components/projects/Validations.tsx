@@ -74,6 +74,34 @@ function withDetail(index: ValidationIndex, value: Detail) {
   return { ...index, validations: [item, ...index.validations.filter(row => keyOf(row) !== keyOf(value))] };
 }
 
+async function fetchIndex(url: string, filter: string | undefined, signal: AbortSignal, start?: Promise<Detail>) {
+  const path = filter ? url + "?snapshot_id=" + encodeURIComponent(filter) : url;
+  const [index, selected] = await Promise.all([
+    request<ValidationIndex>(path, { signal, cache: "no-store" }), filter === undefined ? start : undefined,
+  ]);
+  return { index: selected ? withDetail(index, selected) : index, selected };
+}
+
+function matchesRevision(value: Detail, item: Summary, action?: string) {
+  if (value.validation_id !== item.validation_id) return false;
+  if (action === "revise") {
+    return value.revision === item.revision + 1 && value.status === "draft" &&
+      !!value.fingerprint && value.fingerprint !== item.fingerprint;
+  }
+  return value.revision === item.revision && value.fingerprint === item.fingerprint;
+}
+
+async function fetchReview(target: string, item: Summary, action?: string, body?: object) {
+  const value = action ? await request<Detail>(target + "/" + action, {
+    method: "POST", body: JSON.stringify({ revision: item.revision, fingerprint: item.fingerprint, ...body }),
+  }, runsEngine(action) ? 3_600_000 : undefined)
+    : await request<Detail>(target + "?revision=" + item.revision, { cache: "no-store" });
+  if (!matchesRevision(value, item, action)) throw new Error("Mismatched validation revision");
+  return value;
+}
+
+const runsEngine = (action?: string) => action === "confirm" || action === "final";
+
 function useReviews(url: string, start?: Promise<Detail>) {
   const { t } = useTranslation("validations");
   const [index, setIndex] = useState<ValidationIndex>();
@@ -85,12 +113,11 @@ function useReviews(url: string, start?: Promise<Detail>) {
 
   useEffect(() => {
     const abort = new AbortController();
-    const path = filter ? url + "?snapshot_id=" + encodeURIComponent(filter) : url;
-    Promise.all([request<ValidationIndex>(path, { signal: abort.signal, cache: "no-store" }), filter === undefined && start])
-      .then(([result, selected]) => {
+    fetchIndex(url, filter, abort.signal, start)
+      .then(({ index, selected }) => {
         if (abort.signal.aborted) return;
-        setIndex(selected ? withDetail(result, selected) : result);
-        setDetail(selected || undefined);
+        setIndex(index);
+        setDetail(selected);
       })
       .catch(err => { if (!abort.signal.aborted) setError(diagnostic(err, t("failure"))); })
       .finally(() => { if (!abort.signal.aborted) setBusy(false); });
@@ -100,17 +127,10 @@ function useReviews(url: string, start?: Promise<Detail>) {
   async function load(item: Summary, action?: string, body?: object) {
     setBusy(true);
     setError("");
-    setRunning(action === "confirm" || action === "final");
-    const target = url + "/" + encodeURIComponent(item.validation_id);
+    setRunning(runsEngine(action));
+    if (!action) setDetail(undefined);
     try {
-      const timeout = action === "confirm" || action === "final" ? 3_600_000 : undefined;
-      const value = action ? await request<Detail>(target + "/" + action, { method: "POST",
-        body: JSON.stringify({ revision: item.revision, fingerprint: item.fingerprint, ...body }) }, timeout) :
-        await request<Detail>(target + "?revision=" + item.revision, { cache: "no-store" });
-      if (value.validation_id !== item.validation_id || (action !== "revise" &&
-          (value.revision !== item.revision || value.fingerprint !== item.fingerprint))) {
-        throw new Error("Mismatched validation revision");
-      }
+      const value = await fetchReview(url + "/" + encodeURIComponent(item.validation_id), item, action, body);
       setDetail(value);
       setIndex(current => current && withDetail(current, value));
     } catch (err) {
@@ -181,31 +201,40 @@ function Holdout({ detail, write, latest }: { detail: Detail; write: Write; late
   </section>;
 }
 
+const displayValue = (value: unknown) => JSON.stringify(value) ?? "—";
+
+function RevisionChanges({ detail, previous }: { detail: Detail; previous: Detail }) {
+  const { t } = useTranslation("validations");
+  const fields = (item: Detail): Record<string, unknown> => ({
+    ...item.criteria, windows: item.windows.map(w => w.id), holdout: item.holdout?.id,
+  });
+  const now = fields(detail);
+  const before = fields(previous);
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(now)])];
+  return <>
+    <p>r{previous.revision} · {previous.reason} · {previous.approval?.approved_at ?? t("draft")}</p>
+    {keys.filter(key => JSON.stringify(before[key]) !== JSON.stringify(now[key])).map(key =>
+      <p key={key}>{t(key, { defaultValue: key })} · {displayValue(before[key])} → {displayValue(now[key])}</p>)}
+  </>;
+}
+
 function RevisionComparison({ detail, index, url }: { detail: Detail; index: ValidationIndex; url: string }) {
   const { t } = useTranslation("validations");
   const [previous, setPrevious] = useState<Detail | null>();
   const prior = index.validations.find(item => item.validation_id === detail.validation_id && item.revision === detail.revision - 1);
   const same = index.validations.filter(item => item.question === detail.question);
-  const fields = (item: Detail) => Object.entries({ ...item.criteria, windows: item.windows.map(w => w.id), holdout: item.holdout?.id });
-  const now = Object.fromEntries(fields(detail));
-  const before = previous && Object.fromEntries(fields(previous));
-  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(now)])];
   return <div className="space-y-1 break-all text-xs">
     {t("sameQuestion")} · {same.length}
     {prior && <button className="ms-2 text-primary underline" onClick={async () => {
       try {
         const item = await request<Detail>(url + "?revision=" + prior.revision, { cache: "no-store" });
-        setPrevious(keyOf(item) === keyOf(prior) && item.fingerprint === prior.fingerprint ? item : null);
+        setPrevious(matchesRevision(item, prior) ? item : null);
       } catch {
         setPrevious(null);
       }
     }}>{t("compare")} r{prior.revision} → r{detail.revision}</button>}
     {previous === null && <p role="alert">{t("failure")}</p>}
-    {previous && before && <>
-      <p>r{previous.revision} · {previous.reason} · {previous.approval?.approved_at ?? t("draft")}</p>
-      {keys.filter(key => JSON.stringify(before[key]) !== JSON.stringify(now[key])).map(key =>
-        <p key={key}>{t(key, { defaultValue: key })} · {JSON.stringify(before[key]) ?? "—"} → {JSON.stringify(now[key]) ?? "—"}</p>)}
-    </>}
+    {previous && <RevisionChanges detail={detail} previous={previous} />}
   </div>;
 }
 
@@ -231,12 +260,9 @@ function RunEvidence({ detail }: { detail: Detail }) {
   </>;
 }
 
-function Review({ detail, index, write, url }: { url: string; detail: Detail; index: ValidationIndex; write: Write }) {
+function ReviewHeader({ detail, index, url }: { detail: Detail; index: ValidationIndex; url: string }) {
   const { t } = useTranslation("validations");
-  const { status, issues, revision, validation_id } = detail;
-  const latest = !index.validations.some(item => item.validation_id === validation_id && item.revision > revision);
-  const incomplete = latest && status === "draft" && (!!issues.length || !detail.holdout);
-  const [editing, edit] = useState(incomplete);
+  const { status, issues } = detail;
   return <>
     <OriginSummary detail={detail} />
     <p className="break-all text-xs">{t("status")} · <strong>{t(status)}</strong> · {keyOf(detail)} · SHA-256 {detail.fingerprint}</p>
@@ -251,20 +277,43 @@ function Review({ detail, index, write, url }: { url: string; detail: Detail; in
       <summary className="cursor-pointer">{t("issues")} · {issues.length}</summary>
       {issues.map((issue, i) => <p key={i} role="alert">{issue}</p>)}
     </details>}
+  </>;
+}
+
+function ReviewActions({ detail, latest, write, edit }: {
+  detail: Detail; latest: boolean; write: Write; edit: () => void;
+}) {
+  const { t } = useTranslation("validations");
+  const { status, issues } = detail;
+  const pending = status === "running" || status === "publishing";
+  return <div className="flex flex-wrap gap-3">
+    {latest && status === "draft" && !issues.length &&
+      <button className={primary} onClick={() => write("confirm", { confirm: true })}>{t("confirm")}</button>}
+    {pending && <button className={button} onClick={() => write("restore")}>{t("restore")}</button>}
+    {latest && !pending && <button className={button} onClick={edit}>{t("revise")}</button>}
+    <button className={button} onClick={() => write("")}>{t("refresh")}</button>
+  </div>;
+}
+
+function needsCriteria(detail: Detail) {
+  return detail.status === "draft" && (detail.issues.length > 0 || !detail.holdout);
+}
+
+function Review({ detail, index, write, url }: { url: string; detail: Detail; index: ValidationIndex; write: Write }) {
+  const { t } = useTranslation("validations");
+  const { status, revision, validation_id } = detail;
+  const latest = !index.validations.some(item => item.validation_id === validation_id && item.revision > revision);
+  const incomplete = latest && needsCriteria(detail);
+  const [editing, edit] = useState(incomplete);
+  return <>
+    <ReviewHeader detail={detail} index={index} url={url} />
     {editing ? <ValidationCriteria detail={detail} choices={index.choices} save={body => write("revise", body)}
       cancel={incomplete ? undefined : () => edit(false)} /> : <>
       <details open={status === "draft"} className="space-y-3">
         <summary className="cursor-pointer font-medium">{t("criteria")}</summary>
         <ValidationCriteria detail={detail} choices={index.choices} />
       </details>
-      <div className="flex flex-wrap gap-3">
-        {latest && status === "draft" && !issues.length &&
-          <button className={primary} onClick={() => write("confirm", { confirm: true })}>{t("confirm")}</button>}
-        {["publishing", "running"].includes(status) && <button className={button} onClick={() => write("restore")}>{t("restore")}</button>}
-        {latest && !["running", "publishing"].includes(status) &&
-          <button className={button} onClick={() => edit(true)}>{t("revise")}</button>}
-        <button className={button} onClick={() => write("")}>{t("refresh")}</button>
-      </div>
+      <ReviewActions detail={detail} latest={latest} write={write} edit={() => edit(true)} />
       {detail.rolling && <ValidationResults stage={detail.rolling} url={url} detail={detail} />}
       <Holdout detail={detail} write={write} latest={latest} />
       {detail.final && <ValidationResults final stage={detail.final} url={url} detail={detail} />}

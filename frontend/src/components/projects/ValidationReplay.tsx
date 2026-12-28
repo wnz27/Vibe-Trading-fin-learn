@@ -12,14 +12,37 @@ type Replay = { view: ChartView; input: Period & { snapshot_id: string; checksum
 type Props = { url: string; freeze: string; run?: string; revision: number; row: Row; target: Target; close: () => void };
 const button = "rounded-md border px-2 py-1 text-sm hover:bg-muted aria-pressed:bg-primary/10";
 
-function matches({ view, input, paths }: Replay, row: Row, freeze: string, run?: string) {
-  const instrument = row.base + "-USDT-SWAP.OKX";
-  const period = (part: Period) => row.start === part.start && row.end === part.end;
+function samePeriod(row: Row, part: Period) {
+  return row.start === part.start && row.end === part.end;
+}
+
+function matchesChart({ view, input }: Replay, row: Row, instrument: string) {
   return view.instrument.id === instrument && view.snapshot_id === input.snapshot_id && !view.gaps.length &&
-    view.series.interval === "1m" && view.series.price_type === "trade" && period(view.series) && period(input) &&
-    paths.length === 2 && !!run && paths.every((path, i) =>
-      path.arm === (i ? "B" : "A") && path.path_id === row[path.arm]?.path_id && path.freeze_id === freeze && path.run_id === run &&
-      path.instrument === instrument && path.received.trade === input.checksum && period(path));
+    view.series.interval === "1m" && view.series.price_type === "trade" && samePeriod(row, view.series) && samePeriod(row, input);
+}
+
+function matchesPath(path: Path, side: "A" | "B", row: Row, freeze: string, run: string, checksum: string) {
+  return path.arm === side && path.path_id === row[side]?.path_id && path.freeze_id === freeze &&
+    path.run_id === run && path.instrument === row.base + "-USDT-SWAP.OKX" &&
+    path.received.trade === checksum && samePeriod(row, path);
+}
+
+function matches(replay: Replay, row: Row, freeze: string, run?: string) {
+  const instrument = row.base + "-USDT-SWAP.OKX";
+  const { paths, input } = replay;
+  if (!run || paths.length !== 2 || !matchesChart(replay, row, instrument)) return false;
+  return paths.every((path, i) => matchesPath(path, i === 0 ? "A" : "B", row, freeze, run, input.checksum));
+}
+
+function Navigation({ target, time, select }: { target: Target; time: number; select: (cursor: { time: number }) => void }) {
+  const { t } = useTranslation("validations");
+  const point = target.drawdown;
+  return <nav className="flex flex-wrap items-center gap-2">
+    {point && ([["peak", point.peak_time], ["trough", point.trough_time], ["recovered", point.recovery_time]] as const)
+      .map(([key, at]) => at != null && <button className={button} key={key} aria-pressed={time === at}
+        onClick={() => select({ time: at })}>{target.side} · {t(key)}</button>)}
+    <span className="ms-auto font-mono text-xs">{utc(time)}</span>
+  </nav>;
 }
 
 function Timeline({ replay, target, row }: { replay: Replay; target: Target; row: Row }) {
@@ -28,14 +51,8 @@ function Timeline({ replay, target, row }: { replay: Replay; target: Target; row
   const [cursor, select] = useState<{ time: number; side?: string; sequence?: number }>(target);
   const { time } = cursor;
   const minute = time - time % 60_000;
-  const point = target.drawdown;
   return <>
-    <nav className="flex flex-wrap items-center gap-2">
-      {point && ([["peak", point.peak_time], ["trough", point.trough_time], ["recovered", point.recovery_time]] as const)
-        .map(([key, at]) => at != null && <button className={button} key={key} aria-pressed={time === at}
-          onClick={() => select({ time: at })}>{target.side} · {t(key)}</button>)}
-      <span className="ms-auto font-mono text-xs">{utc(time)}</span>
-    </nav>
+    <Navigation target={target} time={time} select={select} />
     {minute > row.start && <Candle key={minute} view={replay.view} time={time} />}
     <input type="range" aria-label={exp("minutes")} className="w-full" min={row.start} max={row.end}
       value={minute} step={60_000} onChange={event => select({ time: Number(event.target.value) })} />

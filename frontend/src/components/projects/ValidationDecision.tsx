@@ -2,18 +2,20 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { request } from "@/lib/api";
 import { downloadBlob } from "@/lib/download";
-import type { Admission, Base, Detail } from "@/lib/validations";
+import type { Admission, Base, Detail, Qualification } from "@/lib/validations";
 
 type Props = { detail: Detail; url: string; write: (action: string, body: object) => void };
 const button = "rounded-md border px-3 py-1.5 hover:bg-muted disabled:opacity-50";
 const field = "min-w-0 flex-1 rounded-md border bg-background p-2";
 
-function QualificationActions({ base, action, submit }: {
-  base: Base; action: "suspend" | "resume"; submit: (next: string, reason: string) => void;
+function QualificationActions({ base, status, submit }: {
+  base: Base; status: Qualification["status"]; submit: (next: string, reason: string) => void;
 }) {
   const { t } = useTranslation("validations");
   const [reason, setReason] = useState("");
   const [withdrawing, withdraw] = useState(false);
+  if (status !== "active" && status !== "suspended") return null;
+  const action = status === "active" ? "suspend" : "resume";
   const change = (next: string) => submit(next, reason.trim());
   return <div className="flex flex-wrap gap-2">
     <input className={field} required maxLength={200} aria-label={base + " · " + t("decisionReason")}
@@ -36,6 +38,13 @@ function checkedAdmission(value: Admission, review: Detail) {
     throw new Error("Mismatched admission");
   }
   return value;
+}
+
+function AdmissionResult({ result }: { result: Admission }) {
+  const { t } = useTranslation("validations");
+  return <p role="status" className={result.allowed ? "text-primary" : "text-warning"}>
+    {t(result.allowed ? "allow" : "deny")} · {result.reason} · {result.status} · {result.report_revision}
+  </p>;
 }
 
 function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
@@ -71,12 +80,9 @@ function Eligibility({ detail, url, write, base }: Props & { base: Base }) {
       {" · "}{t(qualification?.status ?? "none")}</p>
     <button className={button} onClick={check}>{base} · {t("check")}</button>
     {verifying && <progress className="block" />}
-    {result && <p role="status" className={result.allowed ? "text-primary" : "text-warning"}>
-      {t(result.allowed ? "allow" : "deny")} · {result.reason} · {result.status} · {result.report_revision}
-    </p>}
+    {result && <AdmissionResult result={result} />}
     {qualification && <>
-      {(qualification.status === "active" || qualification.status === "suspended") &&
-        <QualificationActions base={base} action={qualification.status === "active" ? "suspend" : "resume"} submit={change} />}
+      <QualificationActions base={base} status={qualification.status} submit={change} />
       {qualification.history.map((item, i) => <p className="break-all text-xs" key={i}>
         {item.time} · {item.owner} · {item.before} → {item.after} · {item.reason}
       </p>)}

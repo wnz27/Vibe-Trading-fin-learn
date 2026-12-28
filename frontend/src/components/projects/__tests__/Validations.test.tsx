@@ -150,7 +150,7 @@ const arm = { path_id: "a", return_pct: "10", max_drawdown_pct: "20", deepest: d
   drawdowns: [drop], closed: 2, open: 0, candidates: 2, submitted: 3, unfilled: 3, fill_rate: "0", completion: "0",
   fee_per_10000: null, paired: { submitted: 3, unfilled: 3, fill_rate: "0", completion: "0", fee_per_10000: null } };
 const result = {
-  ...receipt,
+  ...receipt, stages: { final: { run_id: "run_final", access: [] } },
   final: {
     checks: { BTC: [] }, verdicts: { BTC: "fail" },
     rows: [{ window: "w3", scenario: "original", base: "BTC", start: 3 * day, end: 4 * day, pairs: 2, excluded: [],
@@ -161,18 +161,40 @@ const result = {
   },
 };
 
+function replay(snapshot: string) {
+  const shared = { instrument: "BTC-USDT-SWAP.OKX", start: 3 * day, end: 4 * day, freeze_id: result.fingerprint,
+    run_id: "run_final", received: { trade: "abc" }, events: [{ time: peak, sequence: 1, kind: "OrderPlaced" }],
+    minutes: ["110", "88", "99", "110"].map((wealth, i) => ({ time: peak + i * 60_000, wealth, mark: "100" })) };
+  return {
+    view: { snapshot_id: snapshot, instrument: { id: shared.instrument }, bars: [],
+      series: { start: shared.start, end: shared.end, price_type: "trade", interval: "1m" }, gaps: [] },
+    input: { snapshot_id: "original", checksum: "abc", start: shared.start, end: shared.end },
+    paths: [{ ...shared, arm: "A", path_id: "a" }, { ...shared, arm: "B", path_id: "b" }],
+  };
+}
+
+it("navigates both ledgers independently of a missing candle when replay bindings match", async () => {
+  server(path => path.includes("/replay?") ? replay("original") : result, [result]);
+  await review();
+  fireEvent.click(screen.getByText("BTC · w3 · Original"));
+  await click("Vela · A · Trough");
+  const timeline = within(await screen.findByRole("dialog", { name: /Vela/ }));
+  expect(await timeline.findAllByText(/88 USDT/)).toHaveLength(2);
+  expect(timeline.getByRole("alert")).toBeVisible();
+  await click("A · Recovery");
+  expect(timeline.getByRole("slider")).toHaveValue(String(drop.recovery_time));
+  fireEvent.click(timeline.getByRole("button", { name: /B #1/ }));
+  expect(timeline.getByRole("slider")).toHaveValue(String(peak));
+  expect(timeline.getByRole("button", { name: /B #1/ })).toHaveAttribute("aria-current", "step");
+  expect(writes).toHaveLength(0);
+});
+
 it("preserves a failed window and refuses to draw a substituted trade snapshot", async () => {
   const reads: string[] = [];
   server(path => {
     if (!path.includes("/replay?")) return result;
     reads.push(path);
-    const shared = { instrument: "BTC-USDT-SWAP.OKX", start: 3 * day, end: 4 * day, freeze_id: "F",
-      received: { trade: "abc" }, events: [], minutes: [] };
-    return {
-      view: { snapshot_id: "other", instrument: { id: shared.instrument }, series: { ...shared, price_type: "trade", interval: "1m" }, gaps: [] },
-      input: { snapshot_id: "original", checksum: "abc", start: shared.start, end: shared.end },
-      paths: [{ ...shared, arm: "A", path_id: "a" }, { ...shared, arm: "B", path_id: "b" }],
-    };
+    return replay("other");
   }, [result]);
   await review();
   expect(screen.getByText(/缺另一候选/)).toBeVisible();
@@ -239,4 +261,77 @@ it("rejects a non-boolean admission even with a matching active receipt", async 
   await click("BTC · Check P5 eligibility");
   expect(await screen.findByText(/Denied.*Unable to verify/)).toBeVisible();
   expect(screen.queryByText(/Allowed/)).toBeNull();
+});
+
+it("drops a prior allow when refreshing the report fails", async () => {
+  let reads = 0;
+  server(path => {
+    if (path.endsWith("/check")) return { allowed: true, reason: "Confirmed", status: "active", report_revision: "val_r2" };
+    return ++reads === 1 ? receipt : Response.json({}, { status: 409 });
+  }, [receipt]);
+  await review();
+  await click("BTC · Check P5 eligibility");
+  expect(await screen.findByText(/Allowed.*Confirmed/)).toBeVisible();
+  await click("Refresh status");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unable to verify");
+  expect(screen.queryByText(/Allowed.*Confirmed/)).toBeNull();
+});
+
+it("keeps edits unapproved if saving returns the previous revision", async () => {
+  server(() => plan, [plan]);
+  await review();
+  await click("Revise criteria");
+  fireEvent.change(screen.getByLabelText("Reason for revision"), { target: { value: "New sample" } });
+  await click("Save revision");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unable to verify");
+  expect(screen.getByLabelText("Reason for revision")).toHaveValue("New sample");
+  expect(screen.queryByRole("button", { name: "Confirm criteria and validate" })).toBeNull();
+});
+
+it("shows aggregate counts and joint losses without changing individual decisions", async () => {
+  const day = { pnl: "-3", return_pct: "-0.3", weight_pct: "50" };
+  const aggregate = { ...result, rolling: { ...result.final, verdicts: { BTC: "pass" },
+    checks: { BTC: [{ metric: "Matched windows", required: true, value: 2, total: 3, unknown: 1, status: "pass",
+      operator: ">=", threshold: 2, worst_window: "w2" }] },
+    portfolio: { correlation: "0.71", common_days: 3, missing_days: ["1970-01-02"], loss_days: 1,
+      worst_day: { date: "1970-01-03", BTC: "-3", ETH: "-3" },
+      days: [{ date: "1970-01-03", BTC: day, ETH: day }] },
+  } };
+  server(() => aggregate, [aggregate]);
+  await review();
+  expect(screen.getByRole("row", { name: /Matched windows/ })).toHaveTextContent(/2 \/ 3.*Unknown 1.*w2/);
+  expect(screen.getByText(/Worst joint day/)).toHaveTextContent("BTC -3 / ETH -3 USDT");
+  expect(screen.getByText(/Missing days/)).toHaveTextContent("1970-01-02");
+  fireEvent.click(screen.getByText(/Absolute exposure share/));
+  expect(screen.getByText(/ETH · -3 USDT/)).toHaveTextContent("50%");
+  expect(writes).toHaveLength(0);
+});
+
+it("appends a trimmed review note and clears the old selection on snapshot lookup", async () => {
+  server(path => {
+    if (path.endsWith("/notes")) return { ...receipt, notes: [{ time: "2026-01-03", text: "Watch costs" }] };
+    if (path === url + "?snapshot_id=other") return { validations: [], choices };
+    return receipt;
+  }, [receipt]);
+  await review();
+  fireEvent.change(screen.getByLabelText("Review note"), { target: { value: " Watch costs " } });
+  await click("Save note");
+  expect(await screen.findByText(/2026-01-03 · Watch costs/)).toBeVisible();
+  fireEvent.click(screen.getByText(/Revisions · 1/));
+  fireEvent.change(screen.getByLabelText("Find by snapshot ID"), { target: { value: "other" } });
+  await click("Search");
+  expect(await screen.findByText("No validation revisions found.")).toBeVisible();
+  await click("Search");
+  expect(screen.getByText("No validation revisions found.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Export review" })).toBeNull();
+  expect(writes).toEqual([[url + "/val_1/notes", { revision: 2, fingerprint: "fresh", text: "Watch costs" }]]);
+});
+
+it("requires a holdout before approving even if the server omitted the blocking issue", async () => {
+  const missing = { ...plan, holdout: null };
+  server(() => missing, [missing]);
+  await review();
+  expect(screen.queryByRole("button", { name: "Confirm criteria and validate" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Save revision" })).toBeVisible();
+  expect(writes).toHaveLength(0);
 });

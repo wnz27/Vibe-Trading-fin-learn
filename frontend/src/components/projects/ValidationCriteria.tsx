@@ -18,8 +18,19 @@ function revision(data: FormData) {
   return { criteria, windows: data.getAll("windows"), holdout: data.get("holdout"), reason: data.get("reason") };
 }
 
+function WindowTimes({ start, criteria }: { start: number; criteria: Partial<Criteria> }) {
+  const { t } = useTranslation("validations");
+  if (!criteria.observation_days || !criteria.cutoff_minutes) return null;
+  return <>
+    <br />{t("period")} {span({ start: start - criteria.observation_days * 86_400_000, end: start })}
+    {" · "}{t("warmup")} {span({ start: start - 90 * 86_400_000, end: start })}
+    {" · "}{t("preflight")} {utc(start + criteria.cutoff_minutes * 60_000)}
+  </>;
+}
+
 function Windows({ choices, detail, editing }: { choices: Choice[]; detail: Detail; editing: boolean }) {
   const { t } = useTranslation("validations");
+  const { holdout } = detail;
   const periods = editing ? [...choices].sort((a, b) => a.start - b.start) : detail.windows;
   return <>
     <section className="space-y-2">
@@ -31,22 +42,18 @@ function Windows({ choices, detail, editing }: { choices: Choice[]; detail: Deta
             defaultChecked={detail.windows.some(item => item.id === choice.id)} />}
           <span className="break-all">{span(choice)} · {choice.id}<br />
             <span className="text-muted-foreground">SHA-256 {choice.fingerprint}</span>
-            {!editing && detail.criteria.observation_days && detail.criteria.cutoff_minutes && <>
-              <br />{t("period")} {span({ start: choice.start - detail.criteria.observation_days * 86_400_000, end: choice.start })}
-              {" · "}{t("warmup")} {span({ start: choice.start - 90 * 86_400_000, end: choice.start })}
-              {" · "}{t("preflight")} {utc(choice.start + detail.criteria.cutoff_minutes * 60_000)}
-            </>}
+            {!editing && <WindowTimes start={choice.start} criteria={detail.criteria} />}
           </span>
         </label>)}
       </div>
     </section>
     {editing ? <label className="block font-medium">{t("holdout")}
-      <select className={field} name="holdout" required defaultValue={detail.holdout?.id ?? ""}>
+      <select className={field} name="holdout" required defaultValue={holdout?.id}>
         <option value="">—</option>
         {periods.map(choice => <option key={choice.id} value={choice.id}>{span(choice)} · {choice.id} · {choice.fingerprint}</option>)}
       </select>
-    </label> : detail.holdout && <p className="break-all text-xs"><strong>{t("holdout")}</strong> · {span(detail.holdout)}
-      {" · "}{detail.holdout.id} · SHA-256 {detail.holdout.fingerprint}</p>}
+    </label> : holdout && <p className="break-all text-xs"><strong>{t("holdout")}</strong> · {span(holdout)}
+      {" · "}{holdout.id} · SHA-256 {holdout.fingerprint}</p>}
   </>;
 }
 
@@ -54,12 +61,15 @@ type Props = { detail: Detail; choices: Choice[]; save?: (body: object) => void;
 
 export function ValidationCriteria({ detail, choices, save, cancel }: Props) {
   const { t } = useTranslation("validations");
-  const values = detail.criteria;
+  const { criteria: values, exposure_end: earliest = detail.source.development_end } = detail;
   const [parameter, setParameter] = useState(values.parameter ?? "");
-  const input = (key: keyof Criteria) => <label key={key} className="min-w-0 text-xs">{t(key)}
-    <input name={key} className={field} required inputMode={counts.includes(key) ? "numeric" : "decimal"}
-      pattern={counts.includes(key) ? "[0-9]+" : undefined} defaultValue={String(values[key] ?? "")} />
-  </label>;
+  const input = (key: keyof Criteria) => {
+    const count = counts.includes(key);
+    return <label key={key} className="min-w-0 text-xs">{t(key)}
+      <input name={key} className={field} required inputMode={count ? "numeric" : "decimal"}
+        pattern={count ? "[0-9]+" : undefined} defaultValue={String(values[key] ?? "")} />
+    </label>;
+  };
   return <form className="space-y-3" onSubmit={event => {
     event.preventDefault();
     save?.(revision(new FormData(event.currentTarget)));
@@ -70,7 +80,7 @@ export function ValidationCriteria({ detail, choices, save, cancel }: Props) {
       <h4 className="border-t pt-3 font-medium">{t("market")}</h4>
       <div className={group}>
         <label className="text-xs">{t("development_end")}
-          <input className={field} required name="development_end" type="date" min={detail.exposure_end ?? detail.source.development_end} defaultValue={values.development_end} />
+          <input className={field} required name="development_end" type="date" min={earliest} defaultValue={values.development_end} />
         </label>
         <label className="text-xs sm:col-span-2">{t("basis")}
           <input className={field} required name="basis" defaultValue={values.basis} />
