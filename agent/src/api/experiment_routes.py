@@ -106,7 +106,7 @@ def register_experiment_routes(app: FastAPI, require_auth: Any, require_write_au
     @router.post("/{experiment_id}/revise", dependencies=write)
     def revise(project_id: str, experiment_id: str, body: Revision) -> dict:
         with _errors():
-            return Experiment(project_id, experiment_id).revise(**body.model_dump(exclude_none=True))
+            return Experiment(project_id, experiment_id).revise(**body.model_dump())
 
     @router.post("/{experiment_id}/discard", dependencies=write)
     def discard(project_id: str, experiment_id: str, body: Selection) -> dict:

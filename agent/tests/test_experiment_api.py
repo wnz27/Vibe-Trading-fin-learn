@@ -263,3 +263,16 @@ def test_sources_open_the_original_revision_only_in_its_project(project: Project
     )
     other = projects.create_project("Not authorized").project_id
     assert client.get(path.replace(pid, other)).status_code == 404
+
+
+def test_explicit_false_rejects_approval_and_omitted_evidence_stays_absent(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
+    client, _, url = project
+    draft = client.post(url, json={"question": QUESTION}).json()
+    assert draft["plan"]["source"] == {}
+    base = url + "/" + draft["experiment_id"]
+    selected = dict(revision=1, fingerprint=draft["fingerprint"])
+    assert client.post(base + "/confirm", json=dict(selected, confirm=False)).status_code == 422
+    assert client.get(base).json()["status"] == "draft"

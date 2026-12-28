@@ -7,6 +7,7 @@ from src.config.evidence import evidence_settings
 from src.evidence.store import EvidenceStore
 from src.nautilus_daily.contract import Invalid, digest, identifier, parse_record, require
 from src.projects.files import locked, write_atomic
+from src.projects.models import NoteRevision
 from src.projects.shared import get_store
 from src.projects.store import canonical_json, idea_definition_sha256, now_iso
 
@@ -15,6 +16,12 @@ from . import execution, inputs, metrics, planning, report
 
 def _arms(market: dict) -> tuple[tuple[str, str], ...]:
     return tuple((arm, market["rules"]["base"] + "-" + arm) for arm in ("A", "B"))
+
+
+def _outcome(result: dict) -> str:
+    if len(result["comparisons"]) == 2:
+        return "complete"
+    return "incomplete" if result["paths"] else "failed"
 
 
 class Experiment:
@@ -81,6 +88,9 @@ class Experiment:
         """Resolve one exact revision and read only its authorized published result."""
         state = self._read(revision)
         self._access(state["plan"])
+        return self._detail(state, run_id)
+
+    def _detail(self, state: dict, run_id: str | None) -> dict:
         detail: dict = dict(state, paths={}, comparisons={}, progress={}, notes=[])
         runs = detail.pop("runs", [])
         if not runs and not run_id:
@@ -99,14 +109,25 @@ class Experiment:
             and links["version"] == 1
             and all(links[k] == run[k] for k in ("run_id", "status"))
             and links["experiment_id"] == self.key
-            and all(links[k] == state[k] for k in ("fingerprint", "freeze_id")),
+            and all(links[k] == state[k] for k in ("revision", "fingerprint", "freeze_id"))
+            and links.get("original_run_id") == run.get("original_run_id"),
             "实验回执不匹配",
         )
-        note = self.projects.get_revision(links["report_revision"])
-        if not note or note.project_id != self.project or note.identity_hash != links["report_hash"]:
-            raise Invalid("报告修订缺失或已变更")
+        note = self._report(links)
         (result,) = self.store.records(publication)
+        require(_outcome(result) == run["status"], "实验状态与归档结果不匹配")
         return dict(result, report_revision=note.revision_id, report=note.content)
+
+    def _report(self, links: dict) -> NoteRevision:
+        note = self.projects.get_revision(links["report_revision"])
+        if (
+            not note
+            or note.project_id != self.project
+            or note.run_id != links["run_id"]
+            or note.identity_hash != links["report_hash"]
+        ):
+            raise Invalid("报告修订缺失或已变更")
+        return note
 
     @staticmethod
     def _run(runs: list, run_id: str | None) -> dict:
@@ -311,7 +332,7 @@ class Experiment:
             comparisons=comparisons,
             strategy=execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False),
         )
-        run["status"] = "complete" if len(comparisons) == 2 else "incomplete" if paths else "failed"
+        run["status"] = _outcome(result)
         return result
 
     def _archive(self, state: dict, run: dict, original: dict | None) -> dict:
@@ -320,17 +341,12 @@ class Experiment:
         if existing:
             require(len(existing) == 1, "存在重复回执")
             receipt = existing[0]
-            links = receipt["links"]
-            require(
-                links["experiment_id"] == self.key
-                and links["freeze_id"] == state["freeze_id"]
-                and links["fingerprint"] == state["fingerprint"],
-                "原实验回执不匹配",
-            )
             run["receipt"] = receipt["id"]
-            state["status"] = run["status"] = links["status"]
+            state["status"] = run["status"] = receipt["links"]["status"]
+            # Validate the complete publication, report and payload before acknowledging recovery.
+            detail = self._detail(state, run["run_id"])
             self._save(state)
-            return self.detail(state["revision"], run["run_id"])
+            return detail
         result = self._collect(state, run)
         if original:
             run["difference"] = execution.compare_archives(
