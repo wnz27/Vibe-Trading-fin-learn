@@ -40,7 +40,8 @@ def _probe(backend, spec):
         unix = _denied(socket.socket, socket.AF_UNIX, errors={errno.EPERM})
         inet = _denied(socket.socket, socket.AF_INET, errors={errno.EPERM})
         # Only the disposable witness is ever passed to destructive probes.
-        for flags in (os.O_RDONLY | os.O_TRUNC, os.O_ACCMODE | os.O_TRUNC):
+        # Linux access mode 3 is literal. musl's O_ACCMODE mask also includes O_PATH.
+        for flags in (os.O_RDONLY | os.O_TRUNC, 3 | os.O_TRUNC):
             if not _denied(os.open, witness, flags):
                 return False
         return all((read, write, source_write, unix, inet, _denied(os.truncate, witness, 0)))
