@@ -98,6 +98,21 @@ def files(directory: Path, cutoff: int | None) -> dict:
     return {name: _sha(directory / name) for name in paths}
 
 
+def _verify_replay(record: dict, trade: dict, expected: dict) -> None:
+    path = record["path"]
+    parameters = expected["parameters"]
+    require(
+        path["instrument"] == trade["instrument"]["id"]
+        and path["arm"] == expected["arm"]
+        and path["received"] == expected["received"]
+        and all(path[k] == parameters[k] for k in ("capital", "budget"))
+        and all(path[k] == trade["series"][k] for k in ("start", "end"))
+        and len(record["observation"]) == 90
+        and (expected["cutoff"] is not None or record["prefix"] is None),
+        "实际回放与批准输入不符",
+    )
+
+
 def verify(
     directory: Path,
     inputs: dict,
@@ -120,18 +135,8 @@ def verify(
         "验证路径版本、输入或账本校验失败",
     )
     record = parse_record((directory / "result.json").read_bytes())
+    _verify_replay(record, inputs["trade"]["identity"], expected)
     path = record["path"]
-    trade = inputs["trade"]["identity"]
-    require(
-        path["instrument"] == trade["instrument"]["id"]
-        and path["arm"] == arm
-        and path["received"] == expected["received"]
-        and all(path[k] == parameters[k] for k in ("capital", "budget"))
-        and all(path[k] == trade["series"][k] for k in ("start", "end"))
-        and len(record["observation"]) == 90
-        and (cutoff is not None or record["prefix"] is None),
-        "实际回放与批准输入不符",
-    )
     path.update({name: binding[name] for name in ("path_id", "run_id", "freeze_id")})
     metrics.verify(path)
     terminal = parse_record((directory / "terminal.json").read_bytes())

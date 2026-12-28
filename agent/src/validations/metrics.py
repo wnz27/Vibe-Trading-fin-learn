@@ -330,7 +330,7 @@ def _correlation(days: list[dict], minimum: int, single: bool) -> tuple[str | No
     return number(sum(a * b for a, b in zip(x, y, strict=True)) / denom), ""
 
 
-def _portfolio(windows: list[dict], rows: list[dict], minimum: int) -> dict:
+def _portfolio_inputs(windows: list[dict], rows: list[dict]) -> tuple[dict, set[int]]:
     valid = {(r["window"], r["base"]) for r in rows if r["scenario"] == "original" and r["verdict"] != "invalid"}
     daily: dict = {"BTC": {}, "ETH": {}}
     expected: set[int] = set()
@@ -339,6 +339,11 @@ def _portfolio(windows: list[dict], rows: list[dict], minimum: int) -> dict:
         for base in daily:
             if (window["id"], base) in valid:
                 daily[base].update(_daily(window["scenarios"]["original"][base + "-A"]))
+    return daily, expected
+
+
+def _portfolio(windows: list[dict], rows: list[dict], minimum: int) -> dict:
+    daily, expected = _portfolio_inputs(windows, rows)
     days = []
     missing = []
     losses = 0

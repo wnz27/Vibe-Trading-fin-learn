@@ -61,7 +61,7 @@ class _Strategy(Comparison):
         super().on_funding_rate(funding_rate)
 
 
-def _play(tape, start, end, parameters, arm, until, checkpoint=None):
+def _strategy(tape, start, end, parameters, arm, until):
     # The venue streams the immutable input. The strategy's copy has no candle,
     # price or rate history until the relevant exchange callback.
     view = replace(tape, bars={}, rates=[], marks=[], quotes={}, arrivals={}, raw_funding_ms={})
@@ -89,6 +89,11 @@ def _play(tape, start, end, parameters, arm, until, checkpoint=None):
     strategy.arm = arm
     strategy.target = Decimal(parameters["budget"])
     strategy.delay = parameters["latency_ms"] * MS
+    return strategy, settings, vault
+
+
+def _play(tape, start, end, parameters, arm, until, checkpoint=None):
+    strategy, settings, vault = _strategy(tape, start, end, parameters, arm, until)
     venue = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
     try:
         liquidity = _Liquidity(strategy, tape.bars[MINUTE])
@@ -156,27 +161,29 @@ def _business(run, marks, instrument, start, end):
     return dict(events=events, minutes=minutes)
 
 
-def _compare(path_id, instrument, start, cut, original, replay):
-    def trace(run, marks):
-        row = _business(run, marks, instrument, start, cut)
-        for minute, point in zip(row["minutes"], run.points, strict=True):
-            minute.update(account=point.account, reserve=point.reserve, withdrawn=point.withdrawn)
-        # Preserve native pending-order and group history with local aliases.
-        identifiers = {"order": {}, "trade": {}}
-        lifecycle = []
-        for index, event in enumerate(run.events, 1):
-            item = dict(event, time=event["ts"] // MS, sequence=index)
-            for field, ids in identifiers.items():
-                if field in item:
-                    item[field] = ids.setdefault(item[field], len(ids) + 1)
-            if event["kind"].startswith("Order"):
-                item.pop("reason", None)
-            lifecycle.append(item)
-        pending = {str(identifiers["order"][k]): v for k, v in run.terminal["pending"].items()}
-        row.update(end=cut // MS, lifecycle=lifecycle, closing=dict(run.terminal, pending=pending))
-        return dict(paths={path_id: row}, comparisons={})
+def _trace(path_id, instrument, start, cut, run, marks):
+    row = _business(run, marks, instrument, start, cut)
+    for minute, point in zip(row["minutes"], run.points, strict=True):
+        minute.update(account=point.account, reserve=point.reserve, withdrawn=point.withdrawn)
+    # Preserve native pending-order and group history with local aliases.
+    identifiers = {"order": {}, "trade": {}}
+    lifecycle = []
+    for index, event in enumerate(run.events, 1):
+        item = dict(event, time=event["ts"] // MS, sequence=index)
+        for field, ids in identifiers.items():
+            if field in item:
+                item[field] = ids.setdefault(item[field], len(ids) + 1)
+        if event["kind"].startswith("Order"):
+            item.pop("reason", None)
+        lifecycle.append(item)
+    pending = {str(identifiers["order"][k]): v for k, v in run.terminal["pending"].items()}
+    row.update(end=cut // MS, lifecycle=lifecycle, closing=dict(run.terminal, pending=pending))
+    return dict(paths={path_id: row}, comparisons={})
 
-    first, second = trace(*original), trace(*replay)
+
+def _compare(path_id, instrument, start, cut, original, replay):
+    first = _trace(path_id, instrument, start, cut, *original)
+    second = _trace(path_id, instrument, start, cut, *replay)
     change = metrics.difference(first, second)
     if change:
         change["event"] = "terminal" if change["field"].startswith("closing") else "minute"
@@ -191,9 +198,7 @@ def _compare(path_id, instrument, start, cut, original, replay):
     return change
 
 
-def execute(objects: str, inputs: dict, archive: str, approval: dict) -> dict:
-    """Validate every binding before opening the first protected Catalog object."""
-    folder = Path(archive)
+def _authorize(folder: Path, inputs: dict, approval: dict) -> None:
     engine.check_claim(folder, ".permit", approval)
     arm, params = approval["arm"], approval["parameters"]
     binding, cutoff = approval["binding"], approval["cutoff"]
@@ -214,6 +219,9 @@ def execute(objects: str, inputs: dict, archive: str, approval: dict) -> dict:
         and approval == engine.proof(inputs, params, arm, v2_runner.installed_versions(), binding, cutoff),
         "独立 v2 或审批版本不符",
     )
+
+
+def _period(inputs: dict, cutoff: int | None) -> tuple[int, int]:
     source = inputs["trade"]["identity"]
     rules = source["instrument"]
     begin, stop = (source["series"][k] for k in ("start", "end"))
@@ -227,6 +235,16 @@ def execute(objects: str, inputs: dict, archive: str, approval: dict) -> dict:
         cutoff is None or type(cutoff) is int and begin < cutoff < stop and not cutoff % (MINUTE // MS),
         "预检时刻须为窗内完整分钟",
     )
+    return begin, stop
+
+
+def execute(objects: str, inputs: dict, archive: str, approval: dict) -> dict:
+    """Validate every binding before opening the first protected Catalog object."""
+    folder = Path(archive)
+    _authorize(folder, inputs, approval)
+    arm, params = approval["arm"], approval["parameters"]
+    binding, cutoff = approval["binding"], approval["cutoff"]
+    begin, stop = _period(inputs, cutoff)
     engine.claim(folder, ".started", approval)
     tape, start, end, received = v2_runner._inputs(objects, inputs, params)
     require(received == approval["received"], "实收与批准输入不符")
