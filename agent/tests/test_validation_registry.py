@@ -86,3 +86,40 @@ def test_legacy_reservation_requires_receipt_and_actual_interval(tmp_path: Path)
     with pytest.raises(Invalid, match="冲突"):
         registry.reserve(request("shared", 554))
     registry.reserve(request("free", 555))
+
+
+def test_only_opened_days_and_contracts_can_be_used_as_history(tmp_path: Path) -> None:
+    registry = Registry(tmp_path)
+    batch = request("one", 500, bases=("BTC",))
+    window = batch["windows"][0]
+    registry.reserve(batch)
+    assert registry.project_end("one") == window["end"]
+    assert registry.project_end("other") == 0
+    assert not registry.opened("BTC", window)
+    registry.open_window(batch, "one")
+    assert registry.opened("BTC", window)
+    assert not registry.opened("ETH", window)
+    assert not registry.opened("BTC", dict(window, start=window["start"] - DAY))
+    assert not registry.opened("BTC", dict(window, end=window["end"] + DAY))
+
+
+def test_lost_first_reservation_never_reopens_the_library(tmp_path: Path) -> None:
+    registry = Registry(tmp_path)
+    registry.reserve(request("one", 500))
+    registry.file.unlink()
+    with pytest.raises(Invalid, match="登记历史缺失"):
+        Registry(tmp_path).reserve(request("two", 500))
+
+
+@pytest.mark.parametrize("split", [100 * DAY * 1_000_000, 555 * DAY * 1_000_000, 200 * DAY * 1_000_000 + 1])
+def test_invalid_legacy_split_cannot_prove_availability(tmp_path: Path, split: int) -> None:
+    import json
+
+    day = DAY * 1_000_000
+    (tmp_path / f"oos-{100 * day}.lock").write_text("old")
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old/run.json").write_text(
+        json.dumps(dict(run_id="old", start=100 * day, split=split, end=555 * day))
+    )
+    with pytest.raises(Invalid, match="旧版登记区间"):
+        Registry(tmp_path).reserve(request("new", 900))
