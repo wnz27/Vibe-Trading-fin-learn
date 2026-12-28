@@ -494,7 +494,7 @@ it("accepts a full-length CSV and blocks submission while reading", async () => 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("keeps the currency header unselected for an unknown date and omits missing FX allocations", async () => {
+it("does not select the opening rate for an unknown date and omits missing FX allocations", async () => {
   vi.mocked(request).mockReset().mockResolvedValueOnce(sample)
     .mockRejectedValueOnce(new Error("journal_fx_invalid: expected 2027-01-01,positive_rate"))
     .mockRejectedValueOnce(new Error("journal_fx_invalid: expected opening,positive_rate"))
@@ -502,10 +502,11 @@ it("keeps the currency header unselected for an unknown date and omits missing F
   openJournal(sample.version);
   const rates = await screen.findByLabelText(/Add the reporting currency code/) as HTMLTextAreaElement;
   rates.closest("details")!.open = true;
-  fireEvent.change(rates, { target: { value: "USD,EUR" } });
+  fireEvent.change(rates, { target: { value: "USD,EUR\nopening,1" } });
   fireEvent.submit(rates.form!);
   expect(await screen.findByRole("alert")).toHaveTextContent("2027-01-01");
   expect(rates.selectionStart).toBe(rates.selectionEnd);
+  fireEvent.change(rates, { target: { value: "USD,EUR" } });
   fireEvent.submit(rates.form!);
   expect(await screen.findByRole("alert")).toHaveTextContent("opening");
   expect(rates.selectionStart).toBe(rates.value.length);
