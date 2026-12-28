@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { FlaskConical, X } from "lucide-react";
 import { useDialogFocus } from "@/components/command/useDialogFocus";
 import { ExperimentReport } from "./ExperimentReport";
+import { Validations } from "./Validations";
 import { ApiError, request } from "@/lib/api";
 import { downloadBlob } from "@/lib/download";
 import { span, utc } from "@/lib/evidence";
@@ -458,6 +459,9 @@ function Review({ project, url, controls, detail, index }: {
       <details><summary className="cursor-pointer font-medium">{t("plan")}</summary><Plan detail={detail} project={project} /></details>
     </> : <Plan detail={detail} project={project} />}
     <Actions detail={detail} archived={archived} save={save} setEditing={setEditing} />
+    {detail.run_id && detail.report_revision && <Validations key={"validation-" + keyOf(detail)} project={project} source={{
+      experiment_id: detail.experiment_id, revision: detail.revision, run_id: detail.run_id, report_revision: detail.report_revision,
+    }} />}
     <div role="status" className="flex flex-wrap gap-3" aria-label={t("progress")}>
       {running && <strong>{t("waiting")}</strong>}
       {Object.entries(detail.progress).map(([key, value]) => <p key={key}>{key} · {value}</p>)}

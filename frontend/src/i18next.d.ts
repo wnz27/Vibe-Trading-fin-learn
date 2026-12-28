@@ -8,6 +8,7 @@ declare module "i18next" {
       translation: typeof en;
       evidence: typeof import("./i18n/evidence").evidence;
       experiments: typeof import("./i18n/experiments").en;
+      validations: typeof import("./i18n/validations").en;
     };
   }
 }

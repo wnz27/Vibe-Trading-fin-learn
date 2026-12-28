@@ -367,6 +367,10 @@ class Experiment:
             return self._reproduce(state, run, detail)
 
     def _reproduce(self, state: dict, run: dict, detail: dict) -> dict:
+        self._verify_original(state, run)
+        return self._execute(state, detail)
+
+    def _verify_original(self, state: dict, run: dict) -> None:
         run_id = run["run_id"]
         execution.validate(self.store, self.project, state["plan"])
         execution.strategy(self.root / state["freeze_id"], state["plan"], generate=False)
@@ -376,7 +380,34 @@ class Experiment:
                     execution.path_result(self.root / run_id / key, state, market, arm, seal=run["seals"][key])
                 except (ValueError, OSError, KeyError, TypeError, ArithmeticError):
                     raise Invalid(f"{key} · {run_id} 原始账本或结束凭据损坏") from None
-        return self._execute(state, detail)
+
+    def validation_source(self, revision: int, run_id: str, report_revision: str) -> dict:
+        """Resolve a complete, unchanged P3 archive without reproducing or approving anything."""
+        state = self._read(revision)
+        plan = state["plan"]
+        self._access(plan)
+        run = self._run(state.get("runs", []), run_id)
+        require(run["status"] == "complete" and "receipt" in run, "原实验不完整或缺少回执")
+        detail = self._detail(state, run_id)
+        require(detail["report_revision"] == report_revision, "原报告修订不匹配")
+        idea = self.projects.get_idea(state["idea_id"])
+        require(
+            idea and idea.project_id == self.project and idea_definition_sha256(idea) == plan["definition"],
+            "原假设定义已变更",
+        )
+        require(not any(r.get("difference") for r in state["runs"]), "原实验存在未解决的复现差异")
+        self._verify_original(state, run)
+        for key, path in detail["paths"].items():
+            result = parse_record((self.root / run_id / key / "result.json").read_bytes())
+            require(
+                dict(result, run_id=run_id, path_id=key, freeze_id=state["freeze_id"]) == path, "原始路径与发布回执不符"
+            )
+        require(set(detail["paths"]) == set(run["seals"]) == {"BTC-A", "BTC-B", "ETH-A", "ETH-B"}, "缺少原始路径")
+        detail["reproduced"] = any(
+            r.get("original_run_id") and r["status"] == "complete" and r.get("difference", True) is None
+            for r in state["runs"]
+        )
+        return detail
 
     def _note(self, state: dict, run: dict, detail: dict, note: dict) -> dict:
         run_id = run["run_id"]

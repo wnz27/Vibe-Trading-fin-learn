@@ -15,6 +15,7 @@ import {
 import { errorText, evidenceFromText, todayIso } from "@/lib/projects";
 import { IdeaPanel } from "@/components/projects/IdeaPanel";
 import { Experiments } from "@/components/projects/Experiments";
+import { Validations } from "@/components/projects/Validations";
 import { NotePanel } from "@/components/projects/NotePanel";
 import { IDEA_KINDS, IDEA_STAGES, LifecycleBadge, StageBadge, StatusBadge } from "@/components/projects/badges";
 
@@ -294,6 +295,7 @@ function ProjectDetailView({ projectId }: { projectId: string }) {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Experiments project={projectId} />
+                    <Validations project={projectId} />
                     <button type="button" className={button} onClick={() => { setName(project.name); setQuestion(project.question); setEditing(true); }}>
                       <Pencil className="h-4 w-4" aria-hidden />{t("projects.edit")}
                     </button>

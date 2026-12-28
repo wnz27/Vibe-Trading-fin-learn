@@ -15,7 +15,7 @@ type Props = {
 };
 type Step = { path: Path; event: EventRow };
 
-function Candle({ view, time }: { view: ChartView; time: number }) {
+export function Candle({ view, time }: { view: ChartView; time: number }) {
   const { t } = useTranslation("experiments");
   const [mismatch, setMismatch] = useState(false);
   const [selection, select] = useState<number>();
@@ -38,7 +38,7 @@ function Candle({ view, time }: { view: ChartView; time: number }) {
   </section>;
 }
 
-function Label({ event }: { event: EventRow }) {
+export function Label({ event }: { event: EventRow }) {
   const { sequence, time, kind, signal_id, before, after, ...fields } = event;
   return <>
     {Object.entries(fields).map(([key, value]) =>
