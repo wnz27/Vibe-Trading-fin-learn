@@ -156,3 +156,37 @@ def test_first_final_path_lost_reply_consumes_one_holdout_without_admission(
     assert client.get(path).json() == failed
     _denied(client, path, failed)
     assert len(attempts) == 1 and vault.registry.file.read_bytes() == history
+
+
+def test_failed_final_keeps_rejection_outside_the_locked_roster(study: Study, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.validations import execution
+    from . import validation_market
+
+    client, url, _, _ = study
+    market = validation_market.market
+
+    def stress_eth(base: str, window: int) -> tuple[dict, list]:
+        instrument, streams = market(base, window)
+        if base == "ETH" and window == 1:
+            marks = next(rows for purpose, _, rows in streams if purpose == "mark")
+            marks[301].update(low="90", close="90")
+        return instrument, streams
+
+    monkeypatch.setattr(validation_market, "market", stress_eth)
+    path, selection, review = _screen(study)
+    assert review["verdicts"] == {"BTC": "pass", "ETH": "fail"}
+
+    def interrupted(*args, **kwargs):
+        if kwargs["execute"]:
+            raise OSError("executor stopped")
+        return evaluate(*args, **kwargs)
+
+    evaluate = execution.evaluate
+    monkeypatch.setattr(execution, "evaluate", interrupted)
+    request = dict(selection, confirm=True, roster=["BTC"], lock_id=review["lock_id"])
+    failed = client.post(path + "/final", json=request).json()
+    assert failed["status"] == "failed"
+    assert failed["verdicts"] == {"BTC": "invalid", "ETH": "fail"}
+    latest = client.get(url).json()["validations"][0]
+    assert latest["verdicts"] == failed["verdicts"]
+    _denied(client, path, failed)

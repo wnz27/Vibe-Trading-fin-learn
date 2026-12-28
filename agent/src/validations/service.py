@@ -255,7 +255,8 @@ class Validation:
         run = state["runs"][stage]
         publication.publish(self.vault, state, stage)
         if "error" in run:
-            state.update(status="failed", error=run["error"], verdicts=dict.fromkeys(run["roster"], "invalid"))
+            state.update(status="failed", error=run["error"])
+            state.setdefault("verdicts", {}).update(dict.fromkeys(run["roster"], "invalid"))
         elif stage == "rolling":
             verdicts = state[stage]["verdicts"]
             roster = [b for b in BASES if verdicts[b] == "pass"]
@@ -300,27 +301,30 @@ class Validation:
                 require(state["status"] in ("draft", "waiting"), "已登记的运行不可放弃")
                 state.update(status="discarded", roster=[])
             elif action == "restore":
-                if state["status"] not in ("publishing", "running"):
-                    return self._view(state)
-                stage = "final" if "final_approval" in state else "rolling"
-                run = state["runs"][stage]
-                if state["status"] == "running":
-                    run["error"] = "执行中断，登记仍有效，不能重跑"
-                    entry = self.vault.registry.lookup(run["run_id"])
-                    if entry is None:
-                        raise Invalid("登记历史缺失，无法恢复")
-                    run["access"] = entry["access"]
-                if "error" not in run:
-                    planning.validate_origin(state)
-                    if stage == "final":
-                        self._verify(state, "rolling")
-                    require(
-                        execution.evaluate(self.root, self.vault, state, stage, execute=False) == state[stage],
-                        "原产物已损坏，不能恢复发布",
-                    )
-                return self._publish(state, stage)
+                return self._restore(state)
             self._save(state)
             return self._view(state)
+
+    def _restore(self, state: dict) -> dict:
+        if state["status"] not in ("publishing", "running"):
+            return self._view(state)
+        stage = "final" if "final_approval" in state else "rolling"
+        run = state["runs"][stage]
+        if state["status"] == "running":
+            run["error"] = "执行中断，登记仍有效，不能重跑"
+            entry = self.vault.registry.lookup(run["run_id"])
+            if entry is None:
+                raise Invalid("登记历史缺失，无法恢复")
+            run["access"] = entry["access"]
+        if "error" not in run:
+            planning.validate_origin(state)
+            if stage == "final":
+                self._verify(state, "rolling")
+            require(
+                execution.evaluate(self.root, self.vault, state, stage, execute=False) == state[stage],
+                "原产物已损坏，不能恢复发布",
+            )
+        return self._publish(state, stage)
 
     def _save_qualifications(self, state: dict, records: dict) -> None:
         data = dict(receipt=state["receipt"], project=self.project, records=records)
