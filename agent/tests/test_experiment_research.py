@@ -56,7 +56,9 @@ def test_only_cited_observations_can_enter_a_model_selection(project: str, monke
     assert result["selected"] == [support]
     assert any("未核实" in gap for gap in result["unknown"])
     assert v1.revision_id in explanation(result, {"BTC": {"verdict": "本批样本不支持"}})[0]
-    for invalid in [[999], ["外部事实"], [True], None]:
+    with patch("src.experiments.research.local_selection", return_value=[0, 1]):
+        assert evidence(project, [], QUESTION, [])["selected"] == [support, counter]
+    for invalid in [[2], [999], ["外部事实"], [True], None]:
         with patch("src.experiments.research.local_selection", return_value=invalid):
             report = evidence(project, [], QUESTION, [])
             assert not report["selected"] and report["against"] == [counter]
@@ -149,24 +151,72 @@ def test_only_local_model_may_rank_scrubbed_text(project: str, monkeypatch: pyte
         data_as_of="2026-01-02",
     )
     calls = []
+    reply = {"content": '{"selected":[0]}'}
     metadata: dict = dict(model_info={"general.architecture": "qwen"}, details={"format": "gguf"})
 
     def respond(self, request, **kwargs):
+        assert not self.trust_env and not self.follow_redirects
         calls.append(request.url.path)
         assert request.url.host == "127.0.0.1"
         payload = request.content.decode()
         assert all(token not in payload for token in ("账号", note.note_id, project, "tools"))
         if request.url.path == "/api/show":
             return httpx.Response(200, json=metadata, request=request)
-        assert json.loads(payload)["stream"] is False
-        return httpx.Response(200, json={"message": {"content": '{"selected":[0]}'}}, request=request)
+        body = json.loads(payload)
+        assert body["stream"] is False and body["options"]["temperature"] == 0
+        assert not body["format"]["additionalProperties"]
+        assert SUPPORT in body["messages"][1]["content"]
+        return httpx.Response(200, json={"message": reply}, request=request)
 
     monkeypatch.setattr(httpx.Client, "send", respond)
     assert evidence(project, [], QUESTION, [])["selected"][0]["text"] == SUPPORT
     assert calls == ["/api/show", "/api/chat"]
+    reply["tool_calls"] = [{"name": "ignored"}]
+    assert not evidence(project, [], QUESTION, [])["selected"]
+    del reply["tool_calls"]
     metadata["remote_host"] = "https://outside.invalid"
     assert not evidence(project, [], QUESTION, [])["selected"]
     assert calls[-1] == "/api/show"
     calls.clear()
+    from src.experiments.research import local_selection
+
+    assert not local_selection("订单号:123", [SUPPORT]) and not calls
+    monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "qwen:cloud")
+    assert not local_selection(QUESTION, [SUPPORT]) and not calls
+    monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "qwen:latest")
     monkeypatch.setenv("OLLAMA_BASE_URL", "https://outside.invalid")
     assert not evidence(project, [], QUESTION, [])["selected"] and not calls
+
+
+def test_notes_exclude_reports_and_private_or_overlong_observations(
+    project: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
+    projects = get_store()
+    longest = SUPPORT.ljust(400, "。")
+    for subject, text, date in [
+        ("P3 · experiment", COUNTER, "2026-01-01"),
+        ("User", COUNTER, "订单号:123"),
+        ("User", longest + "。", "2026-01-01"),
+        ("User", longest, "2026-01-01"),
+    ]:
+        projects.save_note(project_id=project, source="user", subject=subject, content=text, data_as_of=date)
+    report = evidence(project, [], QUESTION, [])
+    assert [r["text"] for r in report["support"]] == [longest]
+    assert report["against"] == []
+    assert "2 个笔记修订、0 份已发布材料" in report["scope"]
+
+
+def test_same_side_model_choices_cannot_displace_counterevidence(project: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VIBE_EVIDENCE_DSN", raising=False)
+    get_store().save_note(
+        project_id=project,
+        source="user",
+        subject="Research",
+        content="\n".join([SUPPORT, "挂单费率更低。", COUNTER]),
+        data_as_of="2026-01-01",
+    )
+    with patch("src.experiments.research.local_selection", return_value=[0, 1]):
+        report = evidence(project, [], QUESTION, [])
+    assert len(report["against"]) == 1 and len(report["support"]) == 2
+    assert not report["selected"]

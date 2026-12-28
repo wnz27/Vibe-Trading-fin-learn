@@ -239,17 +239,22 @@ def _published(project: str, selected: dict, sides: dict, unknown: list[str]) ->
             unknown.append(f"{kind} 已发布依据缺失或不可用")
             continue
         for data in records:
+            # Only commit citations after the full publication has been checked.
+            citations: dict[str, list] = {"support": [], "against": []}
             try:
                 if kind == "news":
                     instrument = data["identity"]["instrument"]["id"]
                     if instrument not in selected:
                         continue
-                    _news(store, data, selected[instrument], sides, unknown)
+                    _news(store, data, selected[instrument], citations, unknown)
                 else:
-                    _prior(store, project, data, selected, sides)
-                published += 1
+                    _prior(store, project, data, selected, citations)
             except (Unavailable, KeyError, OSError, TypeError, ValueError, StopIteration):
                 unknown.append(f"{kind} 已发布依据缺失或不可用")
+                continue
+            published += 1
+            for side, items in citations.items():
+                sides[side].extend(items)
     return published
 
 
@@ -259,14 +264,16 @@ def _rank(question: str, sides: dict) -> list[dict]:
         indexes = local_selection(question, [item["text"] for item in candidates]) if candidates else []
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OSError):
         indexes = []
-    chosen = []
-    if (
+    if not (
         isinstance(indexes, list)
         and len(indexes) <= 2
         and all(type(i) is int and 0 <= i < len(candidates) for i in indexes)
     ):
-        chosen = [candidates[i] for i in dict.fromkeys(indexes)]
-    return chosen
+        return []
+    selected = dict.fromkeys(indexes)
+    if len({i < len(sides["support"]) for i in selected}) != len(selected):
+        return []
+    return [candidates[i] for i in selected]
 
 
 def evidence(project: str, gaps: list[str], question: str, markets: list[dict]) -> dict:
